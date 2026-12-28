@@ -1,28 +1,11 @@
-============
 Installation
 ============
 
-* Install the `current PyPI release <https://pypi.python.org/pypi/xanfis />`_::
+Install the source from the original v1.0.0 tag in a separate environment.
 
-   $ pip install xanfis==1.0.0
+.. code-block:: console
 
-
-* Install directly from source code::
-
-   $ git clone https://github.com/thieu1995/X-ANFIS.git
-   $ cd X-ANFIS
-   $ python setup.py install
-
-* In case, you want to install the development version from Github::
-
-   $ pip install git+https://github.com/thieu1995/X-ANFIS
-
-
-After installation, you can import MetaPerceptron as any other Python module::
-
-   $ python
-   >>> import xanfis
-   >>> xanfis.__version__
+   $ python -m pip install git+https://github.com/thieu1995/X-ANFIS.git@v1.0.0
 
 ========
 Examples
@@ -30,7 +13,7 @@ Examples
 
 In this section, we will explore the usage of the Adam-based Gradient Optimizer for training ANFIS networks::
 
-	from xanfis import Data, GdAnfisClassifier
+    from xanfis import Data, GdAnfisClassifier
     from sklearn.datasets import load_breast_cancer
 
 
@@ -72,12 +55,3 @@ In this section, we will explore the usage of the Adam-based Gradient Optimizer 
 A real-world dataset contains features that vary in magnitudes, units, and range. We would suggest performing
 normalization when the scale of a feature is irrelevant or misleading. Feature Scaling basically helps to normalize
 the data within a particular range.
-
-.. toctree::
-   :maxdepth: 4
-
-.. toctree::
-   :maxdepth: 4
-
-.. toctree::
-   :maxdepth: 4
