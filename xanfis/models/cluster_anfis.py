@@ -62,7 +62,7 @@ class BaseKMeansAnfis(BaseAnfis):
     def fit(self, X, y, validation_data=None):
         """Keep the smallest rule count attaining the minimum validation loss.
 
-        The fitted estimator exposes num_rules_ and a mapping validation_losses_
+        The fitted estimator exposes ``num_rules_`` and a mapping ``validation_losses_``
         from candidate counts to losses. Validation rows never enter the solve.
         """
         self.__dict__.pop("is_fitted_", None)

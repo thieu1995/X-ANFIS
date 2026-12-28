@@ -43,7 +43,7 @@ Important links
     * https://github.com/thieu1995/permetrics
     * https://github.com/thieu1995/MetaCluster
     * https://github.com/thieu1995/pfevaluator
-    * https://github.com/thieu1995/intelelm
+    * https://github.com/thieu1995/IntelELM
     * https://github.com/thieu1995/reflame
     * https://github.com/thieu1995/MetaPerceptron
     * https://github.com/aiir-team
@@ -54,13 +54,3 @@ License
 =======
 
 The project is licensed under GNU General Public License (GPL) V3 license.
-
-
-.. toctree::
-   :maxdepth: 4
-
-.. toctree::
-   :maxdepth: 4
-
-.. toctree::
-   :maxdepth: 4

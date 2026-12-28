@@ -286,7 +286,7 @@ def _probabilities(output):
 
 
 class AnfisClassifierMixin(ClassifierMixin):
-    """Class labels and probability columns follow the order of classes_."""
+    """Class labels and probability columns follow the order of ``classes_``."""
 
     def predict_proba(self, X):
         """Return one column per class, including both binary classes."""

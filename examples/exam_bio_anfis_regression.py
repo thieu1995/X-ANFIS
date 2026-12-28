@@ -1,41 +1,37 @@
 #!/usr/bin/env python
 # Created by "Thieu" at 09:56, 14/04/2025 ----------%
-#       Email: nguyenthieu2102@gmail.com            %                                                    
-#       Github: https://github.com/thieu1995        %                         
+#       Email: nguyenthieu2102@gmail.com            %
+#       Github: https://github.com/thieu1995        %
 # --------------------------------------------------%
 
-import numpy as np
-from xanfis import Data, BioAnfisRegressor
+"""Train BioAnfisRegressor on the diabetes dataset."""
+
 from sklearn.datasets import load_diabetes
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import StandardScaler
+
+from xanfis import BioAnfisRegressor
 
 
-## Load data object
-X, y = load_diabetes(return_X_y=True)
-data = Data(X, y)
+def main():
+    X, y = load_diabetes(return_X_y=True)
+    X_dev, X_test, y_dev, y_test = train_test_split(X, y, test_size=0.2, random_state=42)
+    X_train, X_val, y_train, y_val = train_test_split(X_dev, y_dev, test_size=0.25, random_state=42)
+    scaler = StandardScaler().fit(X_train)
+    X_train, X_val, X_test = (scaler.transform(part) for part in (X_train, X_val, X_test))
+    target = StandardScaler().fit(y_train[:, None])
+    y_train = target.transform(y_train[:, None])
+    y_val = target.transform(y_val[:, None])
 
-## Split train and test
-data.split_train_test(test_size=0.2, random_state=2)
-print(data.X_train.shape, data.X_test.shape)
+    model = BioAnfisRegressor(
+        num_rules=5, mf_class="Gaussian", vanishing_strategy="blend", seed=42, verbose=False,
+        optim="OriginalGWO", optim_params={"epoch": 5, "pop_size": 10}, reg_lambda=0.1,
+        obj_name="MSE", mode="single",
+    )
+    model.fit(X_train, y_train, validation_data=(X_val, y_val))
+    predictions = target.inverse_transform(model.predict(X_test))
+    print("Test metrics", model.evaluate(y_test, predictions, ["RMSE", "MAE", "R2", "WAPE"]))
 
-## Scaling dataset
-data.X_train, scaler_X = data.scale(data.X_train, scaling_methods=("standard"))
-data.X_test = scaler_X.transform(data.X_test)
 
-data.y_train, scaler_y = data.scale(data.y_train, scaling_methods=("minmax", ))
-data.y_test = scaler_y.transform(np.reshape(data.y_test, (-1, 1)))
-
-## Create model
-model = BioAnfisRegressor(num_rules=10, mf_class="Gaussian",
-                          vanishing_strategy="prod", act_output=None, reg_lambda=None,
-                          optim="BaseGA", optim_params={"name": "GA", "epoch": 250, "pop_size": 30},
-                          obj_name="MSE", seed=42, verbose=True,
-                          lb=None, ub=None, mode="single", n_workers=None, termination=None)
-## Train the model
-model.fit(data.X_train, data.y_train)
-
-## Test the model
-y_pred = model.predict(data.X_test)
-print(y_pred)
-
-## Calculate some metrics
-print(model.evaluate(y_true=data.y_test, y_pred=y_pred, list_metrics=["R", "NSE", "MAPE", "KGE", "R2S", "R2"]))
+if __name__ == "__main__":
+    main()
