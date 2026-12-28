@@ -65,7 +65,7 @@ setuptools.setup(
     },
     packages=setuptools.find_packages(exclude=['tests*', 'examples*']),
     include_package_data=True,
-    license="GPL-3.0-only",
+    license="MIT",
     classifiers=[
         "Development Status :: 5 - Production/Stable",
         "Intended Audience :: Developers",

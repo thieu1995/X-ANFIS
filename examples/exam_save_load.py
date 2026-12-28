@@ -6,12 +6,15 @@ from tempfile import TemporaryDirectory
 import numpy as np
 from sklearn.datasets import load_diabetes
 from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import StandardScaler
 from xanfis import GdAnfisRegressor
 
 
 def main():
-    X, y = load_diabetes(return_X_y=True)
+    X, y = load_diabetes(return_X_y=True, scaled=False)
     X_train, X_test, y_train, _ = train_test_split(X, y, random_state=42)
+    scaler = StandardScaler().fit(X_train)
+    X_train, X_test = scaler.transform(X_train), scaler.transform(X_test)
     model = GdAnfisRegressor(epochs=3, seed=42, verbose=False).fit(X_train, y_train)
     with TemporaryDirectory() as directory:
         path = Path(directory) / "diabetes.pkl"

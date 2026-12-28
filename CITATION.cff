@@ -5,7 +5,7 @@ authors:
     given-names: "Nguyen"
     orcid: "https://orcid.org/0000-0001-9994-8747"
 title: "X-ANFIS: An Extensible and Cross-Learning ANFIS Framework for Machine Learning Tasks"
-version: 1.2.0
+version: 1.2.1
 date-released: 2026-12-28
 doi: 10.6084/m9.figshare.28802531
 url: "https://github.com/thieu1995/X-ANFIS"

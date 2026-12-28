@@ -35,7 +35,9 @@ Important links
 * Issue tracker: https://github.com/thieu1995/X-ANFIS/issues
 * Notable changes log: https://github.com/thieu1995/X-ANFIS/blob/main/ChangeLog.md
 
-* This project also related to our another projects which are "optimization" and "machine learning", check it here:
+Related optimization and machine learning projects
+--------------------------------------------------
+
     * https://github.com/thieu1995/mealpy
     * https://github.com/thieu1995/metaheuristics
     * https://github.com/thieu1995/opfunu
@@ -53,4 +55,6 @@ Important links
 License
 =======
 
-The project is licensed under GNU General Public License (GPL) V3 license.
+X-ANFIS 1.2.1 is distributed under the
+`MIT License <https://github.com/thieu1995/X-ANFIS/blob/main/LICENSE>`_.
+For earlier releases, see the license included with the corresponding tag.

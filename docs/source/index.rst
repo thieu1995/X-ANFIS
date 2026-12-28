@@ -31,8 +31,8 @@ X-ANFIS documentation
 .. image:: https://img.shields.io/badge/DOI-10.6084%2Fm9.figshare.28802531-blue
    :target: https://doi.org/10.6084/m9.figshare.28802531
 
-.. image:: https://img.shields.io/badge/License-GPLv3-blue.svg
-   :target: https://www.gnu.org/licenses/gpl-3.0
+.. image:: https://img.shields.io/badge/License-MIT-blue.svg
+   :target: https://github.com/thieu1995/X-ANFIS/blob/main/LICENSE
 
 
 X-ANFIS provides PyTorch fuzzy inference networks with scikit-learn estimators.

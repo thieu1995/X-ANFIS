@@ -4,7 +4,7 @@
 #       Github: https://github.com/thieu1995        %                         
 # --------------------------------------------------%
 
-__version__ = "1.2.1.dev0"
+__version__ = "1.2.1"
 
 from xanfis.helpers.membership_family import (
     BaseMembership,

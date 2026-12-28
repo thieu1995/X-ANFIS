@@ -9,11 +9,11 @@ later and PerMetrics 2.2.0 or later. Install the
 
    $ python -m pip install --upgrade xanfis
 
-To run the 1.2.1 development examples, check out the development branch and install it in editable mode.
+To run the examples locally, check out the matching release and install it in editable mode.
 
 .. code-block:: console
 
-   $ git clone --branch dev/1.2.1 https://github.com/thieu1995/X-ANFIS.git
+   $ git clone --branch v1.2.1 https://github.com/thieu1995/X-ANFIS.git
    $ cd X-ANFIS
    $ python -m pip install -e ".[dev]"
    $ python -m examples.exam_sklearn_deep_bio_classification

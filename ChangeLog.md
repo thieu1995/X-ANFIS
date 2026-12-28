@@ -1,12 +1,14 @@
 # Changelog
 
-## 1.2.1 · Unreleased
+## [1.2.1](https://github.com/thieu1995/X-ANFIS/releases/tag/v1.2.1) · 2026-12-28
 
-- Added a three-way data split and validation routing through scikit-learn pipelines.
-- Validate DataFrame columns across fit, validation, prediction and incremental updates. Fit Box-Cox and Yeo–Johnson per feature.
-- **Regression** now matches the training target shape. Use `y.reshape(-1, 1)` to retain column predictions. Older saved models keep their original shape until refit.
-- Tested all 12 estimators with grid search and out-of-fold predictions. Seeded fits isolate PyTorch state and MEALPY reports the effective mode and worker count.
-- Added classification and regression examples comparing Deep and Bio ANFIS in pipelines with nested cross-validation.
+- 🔎 **scikit-learn** — Tested all 12 estimators with pipelines and grid search. Added nested cross-validation examples for Deep and Bio ANFIS.
+- 🧪 **Data** — Added training, validation and test splits, validation routing, DataFrame column checks and per-feature power transforms.
+- ⚙️ **Training** — Isolated seeded PyTorch fits and exposed the effective MEALPY mode and worker count.
+- 📚 **Guides** — Added short examples for all six families and restored access to earlier documentation.
+- 📄 **License** — Adopted MIT for 1.2.1. Earlier releases retain their original licenses.
+
+**Upgrading regressors** — New fits preserve the shape of the target. For column predictions, pass `y.reshape(-1, 1)`. Existing saved models keep their previous output shape until refit.
 
 ## [1.2.0](https://github.com/thieu1995/X-ANFIS/releases/tag/v1.2.0) · 2026-12-28
 

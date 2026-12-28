@@ -1,13 +1,6 @@
 🔎 scikit-learn workflows
 =========================
 
-.. note::
-
-   This development guide covers changes since 1.2.0. To run these examples,
-   check out ``dev/1.2.1`` and use ``python -m pip install -e ".[dev]"`` in the
-   repository root. The published 1.2.0 package supports grid search and
-   cross-validation. It uses ``validation_data`` for explicit validation.
-
 All six ANFIS families work as the final step of a scikit-learn pipeline.
 Use a held-out test set for the final estimate. Choose one of these workflows
 for the remaining rows.

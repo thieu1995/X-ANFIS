@@ -1,4 +1,4 @@
-# X-ANFIS: Modular ANFIS Library with Classic, Gradient, and Bio-inspired Training Strategies
+# X-ANFIS: Adaptive Neuro-Fuzzy Models for Classification and Regression
 
 [![GitHub release](https://img.shields.io/github/v/release/thieu1995/X-ANFIS)](https://github.com/thieu1995/X-ANFIS/releases)
 [![Wheel](https://img.shields.io/pypi/wheel/xanfis.svg)](https://pypi.org/project/xanfis/)
@@ -10,7 +10,7 @@
 [![Documentation Status](https://app.readthedocs.org/projects/x-anfis/badge/?version=latest)](https://x-anfis.readthedocs.io/en/latest/?badge=latest)
 [![Chat](https://img.shields.io/badge/Chat-on%20Telegram-blue)](https://t.me/+fRVCJGuGJg1mNDg1)
 [![DOI](https://img.shields.io/badge/DOI-10.6084%2Fm9.figshare.28802531-blue)](https://doi.org/10.6084/m9.figshare.28802531)
-[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/thieu1995/X-ANFIS/blob/main/LICENSE)
 
 ---
 
@@ -71,12 +71,6 @@ Please include these citations if you plan to use this library:
 }
 ```
 
-# ⚙️ General tutorial
-
-Below tutorial is how you can install and use this library. For more complex examples and documentation 
-please check the [examples](https://github.com/thieu1995/X-ANFIS/tree/main/examples) folder and documentation website.
-
-
 ## 📦 Installation
 
 X-ANFIS 1.2 requires Python 3.8+, MEALPY 3.1.0+ and PerMetrics 2.2.0+.
@@ -87,67 +81,95 @@ Install or upgrade X-ANFIS with pip.
 python -m pip install --upgrade xanfis
 ```
 
-After that, check the version to ensure successful installation:
+## 🧪 Quick start
 
-```bash
-$ python
->>> import xanfis
->>> xanfis.__version__
-```
+### Train, validate and test on Iris
 
-
-## 🧪 Quick Example
-
-Let's say I want to use Adam optimization-based ANFIS for Iris classification dataset. Here how to do it.
+This example reserves 20% of the rows for the final test and 20% for early
+stopping. Fit the scaler on the training rows only. X-ANFIS classifiers accept
+the original class labels.
 
 ```python
-from xanfis import Data, GdAnfisClassifier
 from sklearn.datasets import load_iris
 from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import StandardScaler
+from xanfis import GdAnfisClassifier
 
-## Load data object
 X, y = load_iris(return_X_y=True)
-data = Data(X, y)
-
-## Split train and test
-data.split_train_test(test_size=0.2, random_state=42, stratify=y)
-data.X_train, X_valid, data.y_train, y_valid = train_test_split(
-    data.X_train, data.y_train, test_size=0.25, random_state=42, stratify=data.y_train
+X_dev, X_test, y_dev, y_test = train_test_split(X, y, test_size=0.2, stratify=y, random_state=42)
+X_train, X_val, y_train, y_val = train_test_split(
+    X_dev, y_dev, test_size=0.25, stratify=y_dev, random_state=42
 )
-print(data.X_train.shape, data.X_test.shape)
-
-## Scaling dataset
-data.X_train, scaler_X = data.scale(data.X_train, scaling_methods=("standard", "minmax"))
-X_valid = scaler_X.transform(X_valid)
-data.X_test = scaler_X.transform(data.X_test)
-
-data.y_train, scaler_y = data.encode_label(data.y_train)
-y_valid = scaler_y.transform(y_valid)
-data.y_test = scaler_y.transform(data.y_test)
-
-print(type(data.X_train), type(data.y_train))
-
-## Create model
-model = GdAnfisClassifier(num_rules=20, mf_class="Gaussian",
-                          act_output=None, vanishing_strategy="blend", reg_lambda=None,
-                          epochs=50, batch_size=16, optim="Adam", optim_params={"lr": 0.01},
-                          early_stopping=True, n_patience=10, epsilon=0.001, valid_rate=None,
-                          seed=42, verbose=True)
-## Train the model
-model.fit(X=data.X_train, y=data.y_train, validation_data=(X_valid, y_valid))
-
-## Test the model
-y_pred = model.predict(data.X_test)
-print(y_pred)
-print(model.predict_proba(data.X_test))
-
-## Calculate some metrics
-print(model.evaluate(y_true=data.y_test, y_pred=y_pred, list_metrics=["F2S", "CKS", "FBS", "PS", "RS", "NPV", "F1S"]))
+scale = StandardScaler().fit(X_train)
+model = GdAnfisClassifier(num_rules=5, epochs=30, optim_params={"lr": 0.01}, seed=42, verbose=False)
+model.fit(scale.transform(X_train), y_train, validation_data=(scale.transform(X_val), y_val))
+pred = model.predict(scale.transform(X_test))
+print(model.evaluate(y_test, pred, ["AS", "F1S"]))
 ```
 
-
-In 1.2, `predict_proba` returns one column per entry in `model.classes_`. For binary
+`predict_proba(X)` returns one column per entry in `model.classes_`. For binary
 classification, use `model.predict_proba(X)[:, 1]` for the second class.
+
+### Compare classifiers with cross-validation
+
+Each pipeline fits its own scaler on each training fold. The validation fold
+scores the model, so these examples disable internal validation.
+
+```python
+from sklearn.datasets import load_iris
+from sklearn.model_selection import StratifiedKFold, cross_val_score
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+from xanfis import (AnfisClassifier, BioAnfisClassifier, DeepAnfisClassifier,
+                    KMeansAnfisClassifier, RlsAnfisClassifier)
+
+X, y = load_iris(return_X_y=True)
+cv = StratifiedKFold(3, shuffle=True, random_state=42)
+for model in [
+    AnfisClassifier(epochs=5, valid_rate=None, verbose=False),
+    DeepAnfisClassifier(hidden_dims=(6, 3), epochs=15, valid_rate=None, verbose=False),
+    BioAnfisClassifier(optim="OriginalGWO", optim_params={"epoch": 3, "pop_size": 8}, verbose=False),
+    KMeansAnfisClassifier(rule_counts=(3,), valid_rate=None),
+    RlsAnfisClassifier(num_rules=3),
+]:
+    pipe = make_pipeline(StandardScaler(), model)
+    scores = cross_val_score(pipe, X, y, cv=cv, scoring="accuracy", error_score="raise")
+    print(type(model).__name__, scores.mean())
+```
+
+### Predict continuous targets
+
+Use the same pipeline pattern for regression. `TransformedTargetRegressor` scales
+the training targets and converts predictions back to the original units.
+
+```python
+from sklearn.compose import TransformedTargetRegressor
+from sklearn.datasets import load_diabetes
+from sklearn.model_selection import KFold, cross_val_score
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+from xanfis import (AnfisRegressor, BioAnfisRegressor, DeepAnfisRegressor,
+                    GdAnfisRegressor, KMeansAnfisRegressor, RlsAnfisRegressor)
+
+X, y = load_diabetes(return_X_y=True, scaled=False)
+cv = KFold(3, shuffle=True, random_state=42)
+for model in [
+    AnfisRegressor(epochs=5, reg_lambda=0.1, valid_rate=None, verbose=False),
+    GdAnfisRegressor(epochs=10, valid_rate=None, verbose=False),
+    DeepAnfisRegressor(hidden_dims=(6, 3), epochs=10, valid_rate=None, verbose=False),
+    BioAnfisRegressor(optim="OriginalGWO", optim_params={"epoch": 3, "pop_size": 8}, verbose=False),
+    KMeansAnfisRegressor(rule_counts=(3,), valid_rate=None),
+    RlsAnfisRegressor(num_rules=3),
+]:
+    pipe = make_pipeline(StandardScaler(), model)
+    reg = TransformedTargetRegressor(regressor=pipe, transformer=StandardScaler())
+    scores = cross_val_score(reg, X, y, cv=cv, scoring="neg_mean_absolute_error", error_score="raise")
+    print(type(model).__name__, "MAE", -scores.mean())
+```
+
+For more examples, see [Deep and Bio model selection](https://github.com/thieu1995/X-ANFIS/blob/main/examples/exam_sklearn_deep_bio_classification.py),
+[online updates with `partial_fit`](https://github.com/thieu1995/X-ANFIS/blob/main/examples/exam_rls_anfis.py)
+and the [scikit-learn guide](https://x-anfis.readthedocs.io/en/stable/pages/sklearn.html).
 
 ## 💬 Contributing
 
@@ -191,4 +213,4 @@ Explore other projects by the author:
 
 ---
 
-Developed by: [Thieu](mailto:nguyenthieu2102@gmail.com?Subject=XANFIS_QUESTIONS) @ 2025
+Developed by [Thieu](mailto:nguyenthieu2102@gmail.com?Subject=XANFIS_QUESTIONS) · [MIT License](https://github.com/thieu1995/X-ANFIS/blob/main/LICENSE)
