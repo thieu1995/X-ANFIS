@@ -29,10 +29,10 @@ Important links
 ===============
 
 * Official source code repo: https://github.com/thieu1995/X-ANFIS
-* Official document: https://xanfis.readthedocs.io/
+* Official document: https://x-anfis.readthedocs.io/
 * Download releases: https://pypi.org/project/xanfis/
 * Issue tracker: https://github.com/thieu1995/X-ANFIS/issues
-* Notable changes log: https://github.com/thieu1995/X-ANFIS/blob/main/ChangeLog.md
+* Notable changes log: https://github.com/thieu1995/X-ANFIS/blob/v0.1.0/ChangeLog.md
 
 * This project also related to our another projects which are "optimization" and "machine learning", check it here:
     * https://github.com/thieu1995/mealpy
