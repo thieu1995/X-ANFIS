@@ -224,16 +224,19 @@ class CustomANFIS(nn.Module):
     def forward(self, X):
         return self.act_output_(self.raw_output(X))
 
-    @torch.no_grad()
-    def update_output_weights_by_least_squares(self, X, y):
-        """Solve on training rows only. Binary targets are centered at the logit threshold zero."""
+    def _least_squares_data(self, X, y):
         inputs = torch.cat([X, X.new_ones(len(X), 1)], dim=1)
         design = (self._get_membership_strengths(X).unsqueeze(2) * inputs.unsqueeze(1)).flatten(1)
         if self.task == "classification" and (y.ndim == 1 or y.shape[1] == 1):
             y = nn.functional.one_hot(y.reshape(-1).long(), num_classes=self.output_dim)
         elif self.task == "binary_classification":
             y = 2 * y - 1
-        y = y.reshape(len(X), -1).to(design)
+        return design, y.reshape(len(X), -1).to(design)
+
+    @torch.no_grad()
+    def update_output_weights_by_least_squares(self, X, y):
+        """Solve on training rows only. Binary targets are centered at the logit threshold zero."""
+        design, y = self._least_squares_data(X, y)
         if self.reg_lambda == 0:
             coeffs = torch.linalg.pinv(design) @ y
         else:
@@ -346,7 +349,7 @@ class BaseAnfis(BaseEstimator):
             targets = torch.as_tensor(y, dtype=torch.float32, device=self.device_).reshape(len(X), -1)
         return features, targets
 
-    def _split(self, X, y, validation_data=None):
+    def _split(self, X, y, validation_data=None, classes=None):
         X, y = check_X_y(X, y, dtype=np.float32, multi_output=True)
         classification = isinstance(self, ClassifierMixin)
         if classification:
@@ -366,7 +369,7 @@ class BaseAnfis(BaseEstimator):
             )
         self.n_features_in_ = self.size_input = X.shape[1]
         if classification:
-            encoder = LabelEncoder().fit(y)
+            encoder = LabelEncoder().fit(y if classes is None else classes)
             self.classes_ = encoder.classes_
             if len(self.classes_) < 2:
                 raise ValueError("Training requires at least two classes")

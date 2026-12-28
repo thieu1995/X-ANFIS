@@ -47,3 +47,10 @@ K-means ANFIS
 .. automodule:: xanfis.models.cluster_anfis
    :members:
    :show-inheritance:
+
+Recursive least squares
+-----------------------
+
+.. automodule:: xanfis.models.rls_anfis
+   :members:
+   :show-inheritance:
