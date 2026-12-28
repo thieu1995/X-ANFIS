@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 # Created by "Thieu" at 22:55, 02/11/2024 ----------%
-#       Email: nguyenthieu2102@gmail.com            %                                                    
-#       Github: https://github.com/thieu1995        %                         
+#       Email: nguyenthieu2102@gmail.com            %
+#       Github: https://github.com/thieu1995        %
 # --------------------------------------------------%
 
 import pytest
@@ -20,8 +20,8 @@ def create_model():
 @pytest.fixture
 def generate_data():
     """Fixture to generate a small synthetic dataset for testing."""
-    X = np.random.rand(50, 4)
-    y = np.random.randint(0, 2, size=50)
+    X = np.random.default_rng(42).random((50, 4))
+    y = np.arange(50) % 2
     return X, y
 
 
@@ -77,7 +77,7 @@ def test_predict_proba(create_model, generate_data):
     clf.fit(X, y)
 
     probas = clf.predict_proba(X)
-    assert probas.shape == (len(X), clf.size_output)
+    assert probas.shape == (len(X), len(clf.classes_))
     assert np.all((probas >= 0) & (probas <= 1))
 
 

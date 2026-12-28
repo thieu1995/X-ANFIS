@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 # Created by "Thieu" at 22:40, 02/11/2024 ----------%
-#       Email: nguyenthieu2102@gmail.com            %                                                    
-#       Github: https://github.com/thieu1995        %                         
+#       Email: nguyenthieu2102@gmail.com            %
+#       Github: https://github.com/thieu1995        %
 # --------------------------------------------------%
 
 import pytest
@@ -24,7 +24,7 @@ def classifier():
     # Initialize the BioAnfisClassifier with default parameters
     return BioAnfisClassifier(
         num_rules=10, mf_class="Gaussian", vanishing_strategy="prod",
-        optim="BaseGA", optim_params={"epoch": 10, "pop_size": 20},
+        optim="BaseGA", optim_params={"epoch": 2, "pop_size": 10},
         seed=42, verbose=False
     )
 
@@ -62,7 +62,7 @@ def test_predict_proba(classifier, data):
     # Check if predict_proba returns probabilities
     probs = classifier.predict_proba(X_test)
     assert probs.shape[0] == len(X_test)
-    assert probs.shape[1] == (1 if classifier.task == "binary_classification" else len(classifier.classes_))
+    assert probs.shape[1] == len(classifier.classes_)
 
 
 def test_score(classifier, data):

@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 # Created by "Thieu" at 22:60, 02/11/2024 ----------%
-#       Email: nguyenthieu2102@gmail.com            %                                                    
-#       Github: https://github.com/thieu1995        %                         
+#       Email: nguyenthieu2102@gmail.com            %
+#       Github: https://github.com/thieu1995        %
 # --------------------------------------------------%
 
 import numpy as np
@@ -13,8 +13,8 @@ from xanfis import GdAnfisRegressor
 @pytest.fixture
 def sample_data():
     """Fixture to generate consistent synthetic regression data."""
-    X = np.random.rand(100, 5)
-    y = np.random.rand(100, 1)
+    X = np.random.default_rng(42).random((100, 5))
+    y = np.random.default_rng(43).random((100, 1))
     return X, y
 
 

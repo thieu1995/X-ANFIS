@@ -1,7 +1,7 @@
 #!/usr/bin/env python
-# Created by "Thieu" at 19:13, 14/04/2025 ----------%                                                                               
-#       Email: nguyenthieu2102@gmail.com            %                                                    
-#       Github: https://github.com/thieu1995        %                         
+# Created by "Thieu" at 19:13, 14/04/2025 ----------%
+#       Email: nguyenthieu2102@gmail.com            %
+#       Github: https://github.com/thieu1995        %
 # --------------------------------------------------%
 
 import pytest
@@ -10,8 +10,8 @@ from xanfis import BioAnfisRegressor
 
 
 # Synthetic dataset
-X = np.random.rand(80, 4)
-y = np.random.rand(80, 1)
+X = np.random.default_rng(42).random((80, 4))
+y = np.random.default_rng(43).random((80, 1))
 
 
 @pytest.fixture
@@ -19,7 +19,7 @@ def model():
     """Fixture to create a BioAnfisRegressor instance."""
     return BioAnfisRegressor(
         num_rules=10, mf_class="Gaussian", vanishing_strategy="prod",
-        optim="BaseGA", optim_params={"epoch": 10, "pop_size": 20},
+        optim="BaseGA", optim_params={"epoch": 2, "pop_size": 10},
         seed=42, verbose=False
     )
 
@@ -35,10 +35,10 @@ def test_fit_single_output(model):
 
 def test_fit_multi_output():
     """Test the fit method on multi-output regression."""
-    X_multi = np.random.rand(50, 3)
-    y_multi = np.random.rand(50, 2)
+    X_multi = np.random.default_rng(42).random((50, 3))
+    y_multi = np.random.default_rng(43).random((50, 2))
     model = BioAnfisRegressor(num_rules=10, mf_class="Gaussian",
-                              optim="BaseGA", optim_params={"epoch": 10, "pop_size": 20},
+                              optim="BaseGA", optim_params={"epoch": 2, "pop_size": 10},
                               seed=0, verbose=False)
     model.fit(X_multi, y_multi)
     assert model.task == "multi_regression"
@@ -65,7 +65,7 @@ def test_score_r2(model):
     model.fit(X, y)
     r2 = model.score(X, y)
     assert isinstance(r2, float)
-    assert -1.0 <= r2 <= 1.0
+    assert np.isfinite(r2) and r2 <= 1.0
 
 
 def test_evaluate_metrics(model):

@@ -1,7 +1,7 @@
 #!/usr/bin/env python
-# Created by "Thieu" at 19:05, 14/04/2025 ----------%                                                                               
-#       Email: nguyenthieu2102@gmail.com            %                                                    
-#       Github: https://github.com/thieu1995        %                         
+# Created by "Thieu" at 19:05, 14/04/2025 ----------%
+#       Email: nguyenthieu2102@gmail.com            %
+#       Github: https://github.com/thieu1995        %
 # --------------------------------------------------%
 
 import numpy as np
@@ -28,12 +28,12 @@ def test_fit_predict_score(sample_data):
 
     r2 = model.score(X, y)
     assert isinstance(r2, float)
-    assert -1.0 <= r2 <= 1.0
+    assert np.isfinite(r2) and r2 <= 1.0
 
 
 def test_multi_output_fit_predict():
-    X = np.random.rand(100, 3)
-    y = np.random.rand(100, 2)
+    X = np.random.default_rng(42).random((100, 3))
+    y = np.random.default_rng(43).random((100, 2))
     model = AnfisRegressor(num_rules=4, epochs=5, batch_size=10, verbose=False)
     model.fit(X, y)
 

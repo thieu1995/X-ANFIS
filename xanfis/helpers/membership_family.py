@@ -1,10 +1,10 @@
 #!/usr/bin/env python
 # Created by "Thieu" at 22:53, 29/12/2024 ----------%
-#       Email: nguyenthieu2102@gmail.com            %                                                    
-#       Github: https://github.com/thieu1995        %                         
+#       Email: nguyenthieu2102@gmail.com            %
+#       Github: https://github.com/thieu1995        %
 # --------------------------------------------------%
 
-from typing import Optional, Type, Dict, Any
+from typing import Dict
 import torch
 import torch.nn as nn
 
@@ -27,7 +27,7 @@ class BaseMembership(nn.Module):
             X (torch.Tensor): Input tensor of shape (batch_size, input_dim).
 
         Returns:
-            torch.Tensor: Tensor of membership values of shape (batch_size,).
+            torch.Tensor: Tensor of membership values of shape (batch_size, input_dim).
 
         Raises:
             NotImplementedError: If not implemented by subclass.
@@ -72,9 +72,9 @@ class GaussianMembership(BaseMembership):
             X (torch.Tensor): Input tensor of shape (batch_size, input_dim).
 
         Returns:
-            torch.Tensor: Tensor of membership values of shape (batch_size,).
+            torch.Tensor: Tensor of membership values of shape (batch_size, input_dim).
         """
-        return torch.exp(-((X - self.centers) ** 2) / (2 * torch.clamp(self.widths, min=1e-8) ** 2))
+        return torch.exp(-((X - self.centers) ** 2) / (2 * self.widths.abs().clamp_min(1e-6) ** 2))
 
 
 class TrapezoidalMembership(BaseMembership):
@@ -99,21 +99,12 @@ class TrapezoidalMembership(BaseMembership):
             x (torch.Tensor): Input tensor of shape (batch_size, input_dim).
 
         Returns:
-            torch.Tensor: Tensor of membership values of shape (batch_size,).
+            torch.Tensor: Tensor of membership values of shape (batch_size, input_dim).
         """
-        # Sort theo chiều tăng để đảm bảo thứ tự đúng
-        abcd = torch.sort(self.raw_params, dim=0).values
-        a, b, c, d = abcd[0], abcd[1], abcd[2], abcd[3]
-
-        ramp_up = torch.clamp((x - a) / (b - a + 1e-6), 0.0, 1.0)
-        plateau = torch.ones_like(x)
-        ramp_down = torch.clamp((d - x) / (d - c + 1e-6), 0.0, 1.0)
-
-        membership = torch.where(x <= a, 0.0,
-                         torch.where(x < b, ramp_up,
-                         torch.where(x <= c, plateau,
-                         torch.where(x < d, ramp_down, 0.0))))
-        return membership
+        a, b, c, d = self.raw_params.sort(dim=0).values
+        up = ((x - a) / (b - a).clamp_min(1e-6)).clamp(0, 1)
+        down = ((d - x) / (d - c).clamp_min(1e-6)).clamp(0, 1)
+        return torch.minimum(up, down)
 
 
 class TriangularMembership(BaseMembership):
@@ -141,7 +132,7 @@ class TriangularMembership(BaseMembership):
             X (torch.Tensor): Input tensor of shape (batch_size, input_dim).
 
         Returns:
-            torch.Tensor: Tensor of membership values of shape (batch_size,).
+            torch.Tensor: Tensor of membership values of shape (batch_size, input_dim).
         """
         left_spread = torch.abs(self.left_spread) + 1e-4
         right_spread = torch.abs(self.right_spread) + 1e-4
@@ -176,9 +167,9 @@ class SigmoidMembership(BaseMembership):
             X (torch.Tensor): Input tensor of shape (batch_size, input_dim).
 
         Returns:
-            torch.Tensor: Tensor of membership values of shape (batch_size,).
+            torch.Tensor: Tensor of membership values of shape (batch_size, input_dim).
         """
-        return 1 / (1 + torch.exp(-self.a * (X - self.b)))
+        return torch.sigmoid(self.a * (X - self.b))
 
 
 class PiShapedMembership(BaseMembership):
@@ -206,8 +197,9 @@ class PiShapedMembership(BaseMembership):
         self.d = nn.Parameter(torch.rand(input_dim))  # End of the ramp
 
     def forward(self, x):
-        ramp_up = (x - self.a) / (self.b - self.a + 1e-6)
-        ramp_down = (self.d - x) / (self.d - self.c + 1e-6)
+        a, b, c, d = torch.stack([self.a, self.b, self.c, self.d]).sort(dim=0).values
+        ramp_up = (x - a) / (b - a + 1e-6)
+        ramp_down = (d - x) / (d - c + 1e-6)
         rising_edge = torch.clamp(ramp_up, min=0.0, max=1.0)
         falling_edge = torch.clamp(ramp_down, min=0.0, max=1.0)
         return torch.min(rising_edge, falling_edge)
@@ -235,7 +227,18 @@ class GBellMembership(BaseMembership):
         self.c = nn.Parameter(torch.rand(input_dim))  # Center
 
     def forward(self, x):
-        return 1.0 / (1.0 + torch.abs((x - self.c) / (self.a + 1e-6)) ** (2 * self.b))
+        distance = (x - self.c).abs().clamp_min(1e-8) / self.a.abs().clamp_min(1e-6)
+        return torch.sigmoid(-2 * self.b.abs() * distance.log())
+
+
+class BellMembership(GBellMembership):
+    """Alias for the generalized bell membership."""
+
+
+def _s_curve(x, a, b):
+    start, end = torch.minimum(a, b), torch.maximum(a, b)
+    t = ((x - start) / (end - start).clamp_min(1e-6)).clamp(0, 1)
+    return torch.where(t <= 0.5, 2 * t.square(), 1 - 2 * (1 - t).square())
 
 
 class ZShapedMembership(BaseMembership):
@@ -259,16 +262,7 @@ class ZShapedMembership(BaseMembership):
         self.b = nn.Parameter(torch.rand(input_dim))  # End
 
     def forward(self, x):
-        mid = (self.a + self.b) / 2
-        left = (x <= self.a).float()
-        middle1 = ((x > self.a) & (x <= mid)).float()
-        middle2 = ((x > mid) & (x <= self.b)).float()
-        right = (x > self.b).float()
-
-        term1 = 1 - 2 * ((x - self.a) / (self.b - self.a + 1e-6))**2
-        term2 = 2 * ((self.b - x) / (self.b - self.a + 1e-6))**2
-
-        return left + middle1 * term1 + middle2 * term2
+        return 1 - _s_curve(x, self.a, self.b)
 
 
 class SShapedMembership(BaseMembership):
@@ -292,16 +286,7 @@ class SShapedMembership(BaseMembership):
         self.b = nn.Parameter(torch.rand(input_dim))
 
     def forward(self, x):
-        mid = (self.a + self.b) / 2
-        left = (x <= self.a).float()
-        middle1 = ((x > self.a) & (x <= mid)).float()
-        middle2 = ((x > mid) & (x <= self.b)).float()
-        right = (x > self.b).float()
-
-        term1 = 2 * ((x - self.a) / (self.b - self.a + 1e-6))**2
-        term2 = 1 - 2 * ((self.b - x) / (self.b - self.a + 1e-6))**2
-
-        return left * 0 + middle1 * term1 + middle2 * term2 + right
+        return _s_curve(x, self.a, self.b)
 
 
 class LinearMembership(BaseMembership):
@@ -324,5 +309,6 @@ class LinearMembership(BaseMembership):
         self.b = nn.Parameter(torch.rand(input_dim))
 
     def forward(self, x):
-        slope = (x - self.a) / (self.b - self.a + 1e-6)
+        delta = self.b - self.a
+        slope = (x - self.a) / torch.where(delta < 0, delta.clamp_max(-1e-6), delta.clamp_min(1e-6))
         return torch.clamp(slope, 0.0, 1.0)

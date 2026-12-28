@@ -4,10 +4,44 @@
 #       Github: https://github.com/thieu1995        %                         
 # --------------------------------------------------%
 
-__version__ = "1.1.0"
+__version__ = "1.2.0.dev0"
 
-from xanfis.helpers.membership_family import *
+from xanfis.helpers.membership_family import (
+    BaseMembership,
+    BellMembership,
+    GaussianMembership,
+    GBellMembership,
+    LinearMembership,
+    PiShapedMembership,
+    SigmoidMembership,
+    SShapedMembership,
+    TrapezoidalMembership,
+    TriangularMembership,
+    ZShapedMembership,
+)
 from xanfis.helpers.preprocessor import Data, DataTransformer
 from xanfis.models.classic_anfis import AnfisClassifier, AnfisRegressor
 from xanfis.models.gd_anfis import GdAnfisClassifier, GdAnfisRegressor
 from xanfis.models.bio_anfis import BioAnfisClassifier, BioAnfisRegressor
+
+__all__ = [
+    "BaseMembership",
+    "BellMembership",
+    "GaussianMembership",
+    "GBellMembership",
+    "LinearMembership",
+    "PiShapedMembership",
+    "SigmoidMembership",
+    "SShapedMembership",
+    "TrapezoidalMembership",
+    "TriangularMembership",
+    "ZShapedMembership",
+    "Data",
+    "DataTransformer",
+    "AnfisClassifier",
+    "AnfisRegressor",
+    "GdAnfisClassifier",
+    "GdAnfisRegressor",
+    "BioAnfisClassifier",
+    "BioAnfisRegressor",
+]

@@ -32,13 +32,13 @@ def is_in_bound(value, bound):
 
 
 def is_str_in_sequence(value: str, my_list: any):
-    if type(value) == str and isinstance(my_list, SEQUENCE):
+    if isinstance(value, str) and isinstance(my_list, SEQUENCE):
         return True if value in my_list else False
     return False
 
 
 def check_int(name: str, value: None, bound=None):
-    if isinstance(value, Number):
+    if isinstance(value, DIGIT) and not isinstance(value, bool):
         if bound is None:
             return int(value)
         elif is_in_bound(value, bound):

@@ -1,75 +1,72 @@
 #!/usr/bin/env python
-# Created by "Thieu" at 21:01, 10/04/2025 ----------%                                                                               
-#       Email: nguyenthieu2102@gmail.com            %                                                    
-#       Github: https://github.com/thieu1995        %                         
+# Created by "Thieu" at 21:01, 10/04/2025 ----------%
+#       Email: nguyenthieu2102@gmail.com            %
+#       Github: https://github.com/thieu1995        %
 # --------------------------------------------------%
 
-import numbers
-from typing import TypeVar
-import inspect
-import pprint
+"""Shared PyTorch network, data preparation and training strategies."""
+
+from contextlib import contextmanager
+from copy import deepcopy
+from numbers import Integral
+from pathlib import Path
 import pickle
+from typing import TypeVar
+
 import numpy as np
 import pandas as pd
-from pathlib import Path
 import torch
-import torch.nn as nn
-from sklearn.base import BaseEstimator
-from mealpy import get_optimizer_by_class, Optimizer, get_all_optimizers, FloatVar
-from permetrics import ClassificationMetric, RegressionMetric
+from torch import nn
+from torch.utils.data import DataLoader, TensorDataset
+from mealpy import FloatVar, Optimizer, get_all_optimizers
+from sklearn.base import BaseEstimator, ClassifierMixin, RegressorMixin
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import LabelEncoder
+from sklearn.utils.multiclass import check_classification_targets
+from sklearn.utils.validation import check_array, check_X_y, check_is_fitted
+
 from xanfis.helpers import membership_family as mfam
-from xanfis.helpers.metric_util import get_all_regression_metrics, get_all_classification_metrics
-from xanfis.helpers import validator
+from xanfis.helpers.metric_util import (
+    get_all_classification_metrics, get_all_regression_metrics, get_metrics, PROBABILITY_METRICS,
+)
+
+EstimatorType = TypeVar("EstimatorType", bound="BaseAnfis")
 
 
-# Create a TypeVar for the base class
-EstimatorType = TypeVar('EstimatorType', bound='BaseAnfis')
+@contextmanager
+def _seeded(seed, device="cpu"):
+    """Keep seeded initialization and training local to this fit."""
+    if seed is None:
+        yield
+        return
+    if isinstance(seed, bool) or not isinstance(seed, Integral) or not 0 <= seed < 2**32:
+        raise ValueError("seed must be None or an integer between 0 and 2**32 - 1")
+    devices = [torch.cuda.current_device()] if device == "cuda" else []
+    with torch.random.fork_rng(devices=devices):
+        torch.default_generator.manual_seed(int(seed))
+        if devices:
+            torch.cuda.manual_seed(int(seed))
+        yield
 
 
 class EarlyStopper:
-    """
-    A utility class for implementing early stopping in training processes to prevent overfitting.
-
-    Attributes:
-        - patience (int): Number of consecutive epochs to tolerate no improvement before stopping.
-        - epsilon (float): Minimum loss improvement threshold to reset the patience counter.
-        - counter (int): Tracks the number of epochs without sufficient improvement.
-        - min_loss (float): Keeps track of the minimum observed loss.
-    """
+    """Stop after patience epochs without a loss decrease larger than epsilon."""
 
     def __init__(self, patience=1, epsilon=0.01):
-        """
-        Initialize the EarlyStopper with specified patience and epsilon.
-
-        Parameters:
-            - patience (int): Maximum number of epochs without improvement before stopping.
-            - epsilon (float): Minimum loss reduction to reset the patience counter.
-        """
+        if not isinstance(patience, Integral) or patience < 1 or epsilon < 0:
+            raise ValueError("patience must be positive and epsilon non-negative")
         self.patience = patience
         self.epsilon = epsilon
         self.counter = 0
-        self.min_loss = float('inf')
+        self.min_loss = float("inf")
 
     def early_stop(self, loss):
-        """
-        Checks if training should be stopped based on the current loss.
-
-        Parameters:
-            - loss (float): The current loss value for the epoch.
-
-        Returns:
-            - bool: True if training should stop, False otherwise.
-        """
-        if loss < self.min_loss:
-            # Loss has improved; reset counter and update min_loss
+        if loss < self.min_loss - self.epsilon:
             self.min_loss = loss
             self.counter = 0
-        elif loss > (self.min_loss + self.epsilon):
-            # Loss did not improve sufficiently; increment counter
+        else:
             self.counter += 1
-            if self.counter >= self.patience:
-                return True
-        return False
+        return self.counter >= self.patience
 
 
 class CustomANFIS(nn.Module):
@@ -103,7 +100,6 @@ class CustomANFIS(nn.Module):
         coeffs (nn.Parameter): Learnable parameters (consequents) representing the linear coefficients per rule.
         act_output_ (nn.Module): Activation function module used in the output layer.
         mf_class_ (type): Class object of the selected membership function.
-        _get_strength (Callable): Method used for computing rule strength (based on chosen strategy).
 
     Supported Membership Functions:
         - Gaussian
@@ -124,20 +120,20 @@ class CustomANFIS(nn.Module):
     Supported Vanishing Strategies:
         - 'prod': Product of membership values (classical approach).
         - 'mean': Mean of membership values.
-        - 'blend': A learned blend between product and mean based on log-strength scaling.
+        - 'blend': A smooth blend between product and mean based on log-strength scaling.
 
     Example:
         >>> model = CustomANFIS(input_dim=4, num_rules=5, output_dim=3, mf_class="Gaussian",
-        >>>                     task="classification", act_output="Softmax", vanishing_strategy="blend")
+        ...                     task="classification", act_output="Softmax", vanishing_strategy="blend")
         >>> output = model(torch.randn(32, 4))
     """
 
     SUPPORTED_ACTIVATIONS = [
-        "Threshold", "ReLU", "RReLU", "Hardtanh", "ReLU6",
+        "Identity", "ReLU", "RReLU", "Hardtanh", "ReLU6",
         "Sigmoid", "Hardsigmoid", "Tanh", "SiLU", "Mish", "Hardswish", "ELU",
-        "CELU", "SELU", "GLU", "GELU", "Hardshrink", "LeakyReLU",
-        "LogSigmoid", "Softplus", "Softshrink", "MultiheadAttention", "PReLU",
-        "Softsign", "Tanhshrink", "Softmin", "Softmax", "Softmax2d", "LogSoftmax",
+        "CELU", "SELU", "GELU", "Hardshrink", "LeakyReLU",
+        "LogSigmoid", "Softplus", "Softshrink", "PReLU",
+        "Softsign", "Tanhshrink", "Softmin", "Softmax", "LogSoftmax",
     ]
 
     SUPPORT_MEMBERSHIP_CLASSES = {
@@ -158,302 +154,161 @@ class CustomANFIS(nn.Module):
     def __init__(self, input_dim=None, num_rules=None, output_dim=None, mf_class=None,
                  task="classification", vanishing_strategy="prod", act_output=None, reg_lambda=None,
                  seed=None, **kwargs):
-        """
-        Initialize a customizable multi-layer perceptron (ANFIS) model.
-        """
-        super(CustomANFIS, self).__init__()
-
+        super().__init__()
+        if not isinstance(num_rules, Integral) or num_rules < 1:
+            raise ValueError("num_rules must be a positive integer")
+        if reg_lambda is not None and (not np.isfinite(reg_lambda) or reg_lambda < 0):
+            raise ValueError("reg_lambda must be finite and non-negative")
         self.input_dim = input_dim
         self.output_dim = output_dim
         self.num_rules = num_rules
         self.task = task
         self.act_output = act_output
         self.seed = seed
-        if reg_lambda is None:
-            self.reg_lambda = 0.
-        else:
-            self.reg_lambda = reg_lambda
+        self.reg_lambda = 0.0 if reg_lambda is None else reg_lambda
         self.kwargs = kwargs
-
-        if seed is not None:
-            torch.manual_seed(seed)
-            if torch.cuda.is_available():
-                torch.cuda.manual_seed_all(seed)
-
-        if vanishing_strategy is None:
-            self.vanishing_strategy = "prod"
-
-        if validator.is_str_in_sequence(vanishing_strategy, self.SUPPORTED_VANISHING_STRATEGIES):
-            self.vanishing_strategy = vanishing_strategy
-            if self.vanishing_strategy == "prod":
-                self._get_strength = self.__get_strength_by_prod
-            elif self.vanishing_strategy == "mean":
-                self._get_strength = self.__get_strength_by_mean
-            else:
-                self._get_strength = self.__get_strength_by_blend
-        else:
-            raise ValueError(f"Unsupported vanishing strategy: {vanishing_strategy}. Supported strategies are: {self.SUPPORTED_VANISHING_STRATEGIES}")
-
-        # Ensure hidden_layers is a valid list, tuple, or numpy array
+        self.vanishing_strategy = "prod" if vanishing_strategy is None else vanishing_strategy
+        if self.vanishing_strategy not in self.SUPPORTED_VANISHING_STRATEGIES:
+            raise ValueError(f"Unsupported vanishing strategy: {vanishing_strategy}")
         if mf_class is None:
-            self.mf_class = self.SUPPORT_MEMBERSHIP_CLASSES["Gaussian"]
-        elif isinstance(mf_class, str):
-            if validator.is_str_in_sequence(mf_class, list(self.SUPPORT_MEMBERSHIP_CLASSES.keys())):
-                self.mf_class = self.SUPPORT_MEMBERSHIP_CLASSES[mf_class]
-            else:
-                raise ValueError(f"Unsupported membership function class: {mf_class}. Supported classes are: {list(self.SUPPORT_MEMBERSHIP_CLASSES.keys())}")
+            mf_class = "Gaussian"
+        if isinstance(mf_class, str):
+            if mf_class not in self.SUPPORT_MEMBERSHIP_CLASSES:
+                raise ValueError(f"Unsupported membership function: {mf_class}")
+            factory = getattr(mfam, self.SUPPORT_MEMBERSHIP_CLASSES[mf_class])
         elif isinstance(mf_class, mfam.BaseMembership):
-            self.mf_class = mf_class().name()
+            factory = type(mf_class)
+        elif isinstance(mf_class, type) and issubclass(mf_class, mfam.BaseMembership):
+            factory = mf_class
         else:
-            raise TypeError(f"Unsupported membership function class type: {type(mf_class)}. Expected str or BaseMembership instance.")
-        self.mf_class_ = getattr(mfam, self.mf_class)  # Get the class from the string name
-
-        # Determine activation for the output layer based on the task
-        if act_output is None:
-            if task == 'classification':
-                self.act_output_ = nn.Softmax(dim=1)
-            elif task == 'binary_classification':
-                self.act_output_ = nn.Sigmoid()
-            else:  # regression
-                self.act_output_ = nn.Identity()
-        else:
-            self.act_output_ = self._get_act(act_output)
-
-        # Initialize membership functions
-        self.memberships = nn.ModuleList([self.mf_class_(self.input_dim) for _ in range(self.num_rules)])
-
-        # Initialize linear coefficients for each rule
-        self.coeffs = nn.Parameter(torch.zeros(num_rules, input_dim + 1, output_dim))  # (num_rules, input_dim+1, output_dim)
-
-    def __repr__(self, **kwargs):
-        """Pretty-print parameters like scikit-learn's Estimator.
-        """
-        param_order = list(inspect.signature(self.__init__).parameters.keys())
-        param_dict = {k: getattr(self, k) for k in param_order}
-
-        param_str = ", ".join(f"{k}={repr(v)}" for k, v in param_dict.items())
-        if len(param_str) <= 80:
-            return f"{self.__class__.__name__}({param_str})"
-        else:
-            formatted_params = ",\n  ".join(f"{k}={pprint.pformat(v)}" for k, v in param_dict.items())
-            return f"{self.__class__.__name__}(\n  {formatted_params}\n)"
-
-    def _get_act(self, act_name):
-        """
-        Retrieve the activation function by name.
-
-        Parameters:
-            - act_name (str): Name of the activation function.
-
-        Returns:
-            - nn.Module: The activation function module.
-        """
-        if act_name == "Softmax":
-            return nn.Softmax(dim=1)
-        elif act_name == "None":
-            return nn.Identity()
-        else:
-            return getattr(nn.modules.activation, act_name)()
-
-    def __get_strength_by_mean(self, memberships):
-        """
-        Calculate the strengths of the rules using mean method.
-
-        Parameters:
-            - memberships (torch.Tensor): Membership values for each rule.
-
-        Returns:
-            - torch.Tensor: Strengths of the rules.
-        """
-        # Calculate strengths by taking the mean along the input dimension (dim=2)
-        return torch.mean(memberships, dim=2)
-
-    def __get_strength_by_prod(self, memberships):
-        """
-        Calculate the strengths of the rules using product method.
-
-        Parameters:
-            - memberships (torch.Tensor): Membership values for each rule.
-
-        Returns:
-            - torch.Tensor: Strengths of the rules.
-        """
-        # Calculate rule strengths by taking the product along the input dimension (dim=2)
-        return torch.prod(memberships, dim=2)
-
-    def __get_strength_by_blend(self, memberships):
-        """
-        Calculate the strengths of the rules using blend method.
-
-        Parameters:
-            - memberships (torch.Tensor): Membership values for each rule.
-
-        Returns:
-            - torch.Tensor: Strengths of the rules.
-        """
-        # Calculate strengths using a blend of product and mean
-        prod_strengths = torch.prod(memberships, dim=2)
-        mean_strengths = torch.mean(memberships, dim=2)
-        # Compute blending factor alpha based on log of product strength
-        log_strength = torch.log(prod_strengths + 1e-8)
-        alpha = torch.sigmoid(-10 * (log_strength + 6))
-        return (1 - alpha) * prod_strengths + alpha * mean_strengths
+            raise TypeError("mf_class must name a membership or supply a BaseMembership subclass or instance")
+        self.mf_class = factory.__name__
+        self.mf_class_ = factory
+        default = {"classification": "Softmax", "binary_classification": "Sigmoid"}.get(task, "Identity")
+        activation = default if act_output is None else act_output
+        if activation == "None":
+            activation = "Identity"
+        if activation not in self.SUPPORTED_ACTIVATIONS:
+            raise ValueError(f"Unsupported output activation: {activation}")
+        params = {"dim": 1} if activation in ("Softmax", "Softmin", "LogSoftmax") else {}
+        self.act_output_ = getattr(nn, activation)(**params)
+        with _seeded(seed):
+            self.memberships = nn.ModuleList(
+                deepcopy(mf_class) if isinstance(mf_class, mfam.BaseMembership) else factory(input_dim)
+                for _ in range(num_rules)
+            )
+        self.coeffs = nn.Parameter(torch.zeros(num_rules, input_dim + 1, output_dim))
 
     def _get_membership_strengths(self, X):
-        # Layer 1: Calculate membership values for all rules (N x num_rules x input_dim)
         memberships = torch.stack([membership(X) for membership in self.memberships], dim=1)
+        if self.vanishing_strategy == "prod":
+            # Normalize in log space to avoid losing every rule on wide inputs.
+            log_values = memberships.clamp_min(torch.finfo(X.dtype).tiny).log()
+            log_strengths = log_values.sum(dim=2).masked_fill((memberships <= 0).any(dim=2), -torch.inf)
+            covered = torch.isfinite(log_strengths).any(dim=1, keepdim=True)
+            return torch.softmax(torch.where(covered, log_strengths, 0.0), dim=1)
+        strengths = memberships.mean(dim=2)
+        if self.vanishing_strategy == "blend":
+            product = memberships.prod(dim=2)
+            alpha = torch.sigmoid(-10 * ((product + 1e-8).log() + 6))
+            strengths = (1 - alpha) * product + alpha * strengths
+        total = strengths.sum(dim=1, keepdim=True)
+        return torch.where(total > 0, strengths / total.clamp_min(torch.finfo(X.dtype).tiny), 1.0 / self.num_rules)
 
-        # Layer 2: Calculate rule strengths
-        strengths = self._get_strength(memberships)
-
-        # Layer 3: Normalize strengths (N x num_rules)
-        strengths_sum = torch.sum(strengths, dim=1, keepdim=True)
-        return strengths / (strengths_sum + 1e-8)       # normalized_strengths
+    def raw_output(self, X):
+        """Aggregate linear consequents before the output activation."""
+        weights = self._get_membership_strengths(X)
+        outputs = torch.einsum("ni,rij->nrj", X, self.coeffs[:, :-1, :]) + self.coeffs[:, -1, :]
+        return torch.sum(weights.unsqueeze(-1) * outputs, dim=1)
 
     def forward(self, X):
-        """
-        Forward pass through the Anfis model.
+        return self.act_output_(self.raw_output(X))
 
-        Parameters:
-            - x (torch.Tensor): The input tensor.
-
-        Returns:
-            - torch.Tensor: The output of the ANFIS model.
-        """
-        # Layer 1: Calculate membership values for all rules (N x num_rules x input_dim)
-        # Layer 2: Calculate rule strengths
-        # Layer 3: Normalize strengths (N x num_rules)
-        normalized_strengths = self._get_membership_strengths(X)
-
-        # Layer 4: Prepare input for consequent layer  ==> (N, num_rules, input_dim)
-        weighted_inputs = torch.einsum("ni,rij->nrj", X, self.coeffs[:, :-1, :]) + self.coeffs[:, -1, :]  # (N, num_rules, output_dim)
-
-        # Layer 5: Apply normalized weights to rule outputs
-        # Multiply with normalized strengths (broadcasting): (N, num_rules, 1) * (N, num_rules, output_dim)
-        output = torch.sum(normalized_strengths.unsqueeze(-1) * weighted_inputs, dim=1)  # (N, output_dim)
-
-        # Layer 6: Apply activation function for the output layer
-        output = self.act_output_(output)  # (N, output_dim)
-        return output
-
+    @torch.no_grad()
     def update_output_weights_by_least_squares(self, X, y):
-        with torch.no_grad():
-            device = X.device
-            N = X.shape[0]
-            ones = torch.ones(N, 1, device=device)
-            X_bias = torch.cat([X, ones], dim=1)        # (N, input_dim + 1)
-            normalized_strengths = self._get_membership_strengths(X)        # (N x num_rules)
+        """Solve on training rows only. Binary targets are centered at the logit threshold zero."""
+        inputs = torch.cat([X, X.new_ones(len(X), 1)], dim=1)
+        design = (self._get_membership_strengths(X).unsqueeze(2) * inputs.unsqueeze(1)).flatten(1)
+        if self.task == "classification" and (y.ndim == 1 or y.shape[1] == 1):
+            y = nn.functional.one_hot(y.reshape(-1).long(), num_classes=self.output_dim)
+        elif self.task == "binary_classification":
+            y = 2 * y - 1
+        y = y.reshape(len(X), -1).to(design)
+        if self.reg_lambda == 0:
+            coeffs = torch.linalg.pinv(design) @ y
+        else:
+            # Accumulate normal equations in double precision for small ridge penalties.
+            matrix = design.double()
+            gram = matrix.T @ matrix
+            gram.diagonal().add_(self.reg_lambda)
+            coeffs = torch.linalg.solve(gram, matrix.T @ y.double())
+        self.coeffs.copy_(coeffs.reshape_as(self.coeffs))
 
-            # Vectorized: Multiply strengths with X_bias
-            X_expanded = X_bias.unsqueeze(1)  # (N, 1, input_dim + 1)
-            strengths_expanded = normalized_strengths.unsqueeze(2)  # (N, num_rules, 1)
-            F = strengths_expanded * X_expanded  # (N, num_rules, input_dim + 1)
-            F = F.reshape(N, -1)  # (N, num_rules * (input_dim + 1))
-            if self.task =="classification" and (y.ndim == 1 or y.shape[1] == 1):
-                y = torch.nn.functional.one_hot(y.squeeze().long(), num_classes=self.output_dim).float()
-            else:
-                y = y.to(dtype=F.dtype)
-            y = y.to(device)
+    def _premises(self):
+        return [p for p in self.memberships.parameters() if p.requires_grad]
 
-            if self.reg_lambda == 0:    # No regularization
-                # coeffs_flat = torch.linalg.lstsq(F, y, driver='gelsd').solution
-                coeffs_flat = torch.linalg.pinv(F) @ y
-
-            else:   # Least Squares Estimation with L2
-                I = torch.eye(F.shape[1], device=device, dtype=F.dtype)
-                coeffs_flat = torch.linalg.solve(F.T @ F + self.reg_lambda * I, F.T @ y)
-
-            coeffs = coeffs_flat.view(self.num_rules, self.input_dim + 1, self.output_dim)
-            self.coeffs.data.copy_(coeffs)
-
+    @torch.no_grad()
     def set_weights(self, solution):
-        """
-        Set only the premise (non-consequent) weights of the network based on a given solution vector.
-
-        Parameters:
-            - solution (np.ndarray): A flat array of weights to set in the model (excluding consequent weights).
-        """
-        with torch.no_grad():
-            idx = 0
-            for name, param in self.named_parameters():
-                if 'coeffs' in name:
-                    continue  # Skip consequent parameters
-                param_size = param.numel()
-                param.copy_(torch.tensor(solution[idx:idx + param_size], dtype=param.dtype, device=param.device).view(param.shape))
-                idx += param_size
+        """Copy a flat vector into trainable premise parameters."""
+        if len(solution) != self.get_weights_size():
+            raise ValueError("Incorrect number of premise parameters")
+        start = 0
+        for param in self._premises():
+            end = start + param.numel()
+            param.copy_(param.new_tensor(solution[start:end]).view_as(param))
+            start = end
 
     def get_weights(self):
-        """
-        Retrieve only the premise (non-consequent) weights as a flattened NumPy array.
-
-        Returns:
-            - np.ndarray: Flattened array of the model's premise weights.
-        """
-        weights = []
-        for name, param in self.named_parameters():
-            if 'coeffs' in name:
-                continue  # Skip consequent parameters
-            weights.append(param.data.cpu().numpy().flatten())
-        return np.concatenate(weights)
+        """Return a flat copy of trainable premise parameters."""
+        return np.concatenate([p.detach().cpu().numpy().ravel() for p in self._premises()])
 
     def get_weights_size(self):
-        """
-        Calculate the number of trainable premise (non-consequent) parameters in the model.
+        return sum(p.numel() for p in self._premises())
 
-        Returns:
-            - int: Total number of premise parameters.
-        """
-        return sum(
-            param.numel() for name, param in self.named_parameters()
-            if param.requires_grad and 'coeffs' not in name
-        )
+
+def _labels(y):
+    y = np.asarray(y)
+    if y.ndim == 2 and y.shape[1] > 1:
+        if not np.isin(y, [0, 1]).all() or not (y.sum(axis=1) == 1).all():
+            raise ValueError("Expected one-hot labels or a single label per row")
+        return y.argmax(axis=1)
+    return y.reshape(-1)
+
+
+def _probabilities(output):
+    if output.shape[1] == 1:
+        positive = output.sigmoid()
+        return torch.cat((1 - positive, positive), dim=1)
+    return output.softmax(dim=1)
+
+
+class AnfisClassifierMixin(ClassifierMixin):
+    """Class labels and probability columns follow the order of classes_."""
+
+    def predict_proba(self, X):
+        """Return one column per class, including both binary classes."""
+        return _probabilities(self._predict_tensor(X)).cpu().numpy()
+
+    def predict(self, X):
+        """Predict labels in their original encoding."""
+        probabilities = self.predict_proba(X)
+        return self.classes_[probabilities.argmax(axis=1)]
+
+    def score(self, X, y, sample_weight=None):
+        """Return mean classification accuracy."""
+        return super().score(X, _labels(y), sample_weight=sample_weight)
+
+
+class AnfisRegressorMixin(RegressorMixin):
+    """Return a matrix with one column per regression target."""
+
+    def predict(self, X):
+        """Predict one or more continuous targets."""
+        return self._predict_tensor(X).cpu().numpy()
+
 
 class BaseAnfis(BaseEstimator):
-    """
-    BaseAnfis is a scikit-learn style base class for managing and training
-    an Adaptive Neuro-Fuzzy Inference System (ANFIS) model.
-
-    This class provides a high-level interface for building and evaluating ANFIS models using PyTorch
-    while retaining compatibility with scikit-learn-style APIs (e.g., `fit`, `predict`, `score`).
-    It includes functionality for saving/loading models, metrics evaluation, and logging training results.
-
-    Parameters
-    ----------
-    num_rules : int
-        Number of fuzzy rules in the ANFIS model.
-    mf_class : str or object
-        The membership function class to use. Can be a string name of a predefined MF type or a custom MF instance.
-    task : str, optional (default="classification")
-        Type of supervised learning task. One of {"classification", "binary_classification", "regression"}.
-    vanishing_strategy : str or None, optional
-        Strategy to handle vanishing gradients when combining membership values.
-        Can be one of {"prod", "mean", "blend"}. default='prod')
-    act_output : str or None, optional
-        Output activation function. If None, will be inferred based on task type.
-    reg_lambda : float or None, optional (default=0.0)
-        Regularization term used when solving for consequent parameters via least squares.
-    seed : int or None, optional
-        Random seed for reproducibility.
-
-    Attributes
-    ----------
-    network : torch.nn.Module or None
-        The underlying ANFIS model instance. Must be assigned by the subclass or during training.
-    loss_train : list or None
-        A list to store training loss per epoch (if tracking is implemented).
-    SUPPORTED_CLS_METRICS : list of str
-        List of supported classification evaluation metrics.
-    SUPPORTED_REG_METRICS : list of str
-        List of supported regression evaluation metrics.
-
-    Notes
-    -----
-    - This class is designed to be inherited and extended. The core methods `fit`, `predict`, and `score` must be
-      implemented in a subclass or concrete version.
-    - Helper methods for saving/loading models and logging training history are included.
-    - The `evaluate` method provides metric evaluation for classification and regression tasks.
-    """
-
+    """Shared data handling, prediction, evaluation and persistence."""
 
     SUPPORTED_CLS_METRICS = get_all_classification_metrics()
     SUPPORTED_REG_METRICS = get_all_regression_metrics()
@@ -462,162 +317,90 @@ class BaseAnfis(BaseEstimator):
                  act_output=None, reg_lambda=None, seed=None):
         self.num_rules = num_rules
         self.mf_class = mf_class
-        self.task = task
+        self.task = "regression" if isinstance(self, RegressorMixin) else task
         self.act_output = act_output
         self.vanishing_strategy = vanishing_strategy
-        if reg_lambda is None:
-            self.reg_lambda = 0.
-        else:
-            self.reg_lambda = reg_lambda
+        self.reg_lambda = reg_lambda
         self.seed = seed
         self.network = None
         self.loss_train = None
 
-    @staticmethod
-    def _check_method(method=None, list_supported_methods=None):
-        """
-        Validates if the given method is supported.
-
-        Parameters
-        ----------
-        method : str
-            The method to be checked.
-        list_supported_methods : list of str
-            A list of supported method names.
-
-        Returns
-        -------
-        bool
-            True if the method is supported; otherwise, raises ValueError.
-        """
-        if type(method) is str:
-            return validator.check_str("method", method, list_supported_methods)
-        else:
-            raise ValueError(f"method should be a string and belong to {list_supported_methods}")
+    def __sklearn_is_fitted__(self):
+        return getattr(self, "is_fitted_", False)
 
     def set_seed(self, seed):
-        """
-        Set the random seed for the model to ensure reproducibility.
-
-        Parameters:
-            seed (int, None): The seed value to use for random number generators within the model.
-
-        Notes:
-            - This method stores the seed value in the `self.seed` attribute.
-            - Setting a seed helps achieve reproducible results, especially in
-              training neural networks where randomness affects initialization and
-              other stochastic operations.
-        """
+        """Set the seed for the next fit."""
         self.seed = seed
+        return self
 
-    def fit(self, X, y):
-        """
-        Train the ANFIS model on the given dataset.
+    def _tensors(self, X, y):
+        features = torch.as_tensor(np.ascontiguousarray(X), dtype=torch.float32, device=self.device_)
+        if self.task == "classification":
+            targets = torch.as_tensor(y, dtype=torch.long, device=self.device_)
+        else:
+            targets = torch.as_tensor(y, dtype=torch.float32, device=self.device_).reshape(len(X), -1)
+        return features, targets
 
-        Parameters
-        ----------
-        X : array-like or torch.Tensor
-            Training features.
-        y : array-like or torch.Tensor
-            Target values.
-        """
-        pass
+    def _split(self, X, y, validation_data=None):
+        X, y = check_X_y(X, y, dtype=np.float32, multi_output=True)
+        classification = isinstance(self, ClassifierMixin)
+        if classification:
+            y = _labels(y)
+            check_classification_targets(y)
+        rate = self.valid_rate
+        if rate is not None and not 0 <= rate < 1:
+            raise ValueError("valid_rate must be None or in [0, 1)")
+        self.valid_mode = validation_data is not None or bool(rate)
+        if validation_data is not None:
+            X_val, y_val = check_X_y(*validation_data, dtype=np.float32, multi_output=True)
+            if X_val.shape[1] != X.shape[1]:
+                raise ValueError("Training and validation feature counts must match")
+        elif rate:
+            X, X_val, y, y_val = train_test_split(
+                X, y, test_size=rate, random_state=self.seed, stratify=y if classification else None,
+            )
+        self.n_features_in_ = self.size_input = X.shape[1]
+        if classification:
+            encoder = LabelEncoder().fit(y)
+            self.classes_ = encoder.classes_
+            if len(self.classes_) < 2:
+                raise ValueError("Training requires at least two classes")
+            y = encoder.transform(y)
+            if self.valid_mode:
+                y_val = encoder.transform(_labels(y_val))
+            binary = len(self.classes_) == 2
+            self.task = "binary_classification" if binary else "classification"
+            self.size_output = 1 if binary else len(self.classes_)
+        else:
+            self.size_output = 1 if y.ndim == 1 else y.shape[1]
+            self.task = "regression" if self.size_output == 1 else "multi_regression"
+            if self.valid_mode and y_val.reshape(len(X_val), -1).shape[1] != self.size_output:
+                raise ValueError("Training and validation target counts must match")
+        train = self._tensors(X, y)
+        valid = self._tensors(X_val, y_val) if self.valid_mode else (None, None)
+        return train, valid
 
-    def predict(self, X):
-        """
-        Generate predictions for input data using the trained model.
+    def _make_network(self):
+        # The estimator applies sigmoid/softmax once, only for probability prediction.
+        activation = self.act_output
+        if isinstance(self, ClassifierMixin) and activation in (None, "Sigmoid", "Softmax", "LogSoftmax"):
+            activation = "Identity"
+        return CustomANFIS(self.size_input, self.num_rules, self.size_output, self.mf_class,
+                           self.task, self.vanishing_strategy, activation, self.reg_lambda)
 
-        Parameters
-        ----------
-        X : array-like or torch.Tensor
-            Input features for prediction.
-
-        Returns
-        -------
-        array-like or torch.Tensor
-            Model predictions for each input sample.
-        """
-        pass
-
-    def score(self, X, y):
-        """
-        Evaluate the model on the given dataset.
-
-        Parameters
-        ----------
-        X : array-like or torch.Tensor
-            Evaluation features.
-        y : array-like or torch.Tensor
-            True values.
-
-        Returns
-        -------
-        float
-            The accuracy or evaluation score.
-        """
-        pass
-
-    def __evaluate_reg(self, y_true, y_pred, list_metrics=("MSE", "MAE")):
-        """
-        Evaluate regression performance metrics.
-
-        Parameters
-        ----------
-        y_true : array-like
-            True target values.
-        y_pred : array-like
-            Predicted values.
-        list_metrics : tuple of str, list of str
-            List of metrics for evaluation (e.g., "MSE" and "MAE").
-
-        Returns
-        -------
-        dict
-            Dictionary of calculated metric values.
-        """
-        rm = RegressionMetric(y_true=y_true, y_pred=y_pred)
-        return rm.get_metrics_by_list_names(list_metrics)
-
-    def __evaluate_cls(self, y_true, y_pred, list_metrics=("AS", "RS")):
-        """
-        Evaluate classification performance metrics.
-
-        Parameters
-        ----------
-        y_true : array-like
-            True target values.
-        y_pred : array-like
-            Predicted labels.
-        list_metrics : tuple of str, list of str
-            List of metrics for evaluation (e.g., "AS" and "RS").
-
-        Returns
-        -------
-        dict
-            Dictionary of calculated metric values.
-        """
-        cm = ClassificationMetric(y_true, y_pred)
-        return cm.get_metrics_by_list_names(list_metrics)
+    @torch.no_grad()
+    def _predict_tensor(self, X):
+        check_is_fitted(self, "is_fitted_")
+        X = check_array(X, dtype=np.float32)
+        if X.shape[1] != self.n_features_in_:
+            raise ValueError(f"Expected {self.n_features_in_} features, got {X.shape[1]}")
+        self.network.eval()
+        return self.network(torch.as_tensor(np.ascontiguousarray(X), device=self.device_))
 
     def evaluate(self, y_true, y_pred, list_metrics=None):
-        """
-        Evaluate the model using specified metrics.
-
-        Parameters
-        ----------
-        y_true : array-like
-            True target values.
-        y_pred : array-like
-            Model's predicted values.
-        list_metrics : list of str, optional
-            Names of metrics for evaluation (e.g., "MSE", "MAE").
-
-        Returns
-        -------
-        dict
-            Evaluation metrics and their values.
-        """
-        pass
+        """Evaluate predictions with PerMetrics names or a mapping of metric options."""
+        problem = "classification" if isinstance(self, ClassifierMixin) else "regression"
+        return get_metrics(problem, y_true, y_pred, list_metrics, testcase=None)
 
     def save_training_loss(self, save_path="history", filename="loss.csv"):
         """
@@ -637,7 +420,7 @@ class BaseAnfis(BaseEstimator):
             data = {"epoch": list(range(1, len(self.loss_train) + 1)), "loss": self.loss_train}
             pd.DataFrame(data).to_csv(f"{save_path}/{filename}", index=False)
 
-    def save_evaluation_metrics(self, y_true, y_pred, list_metrics=("RMSE", "MAE"), save_path="history", filename="metrics.csv"):
+    def save_evaluation_metrics(self, y_true, y_pred, list_metrics=None, save_path="history", filename="metrics.csv"):
         """
         Save evaluation metrics to a CSV file.
 
@@ -676,7 +459,11 @@ class BaseAnfis(BaseEstimator):
         """
         Path(save_path).mkdir(parents=True, exist_ok=True)
         y_pred = self.predict(X)
-        data = {"y_true": np.squeeze(np.asarray(y_true)), "y_pred": np.squeeze(np.asarray(y_pred))}
+        data = {}
+        for name, array in (("y_true", y_true), ("y_pred", y_pred)):
+            columns = np.asarray(array).reshape(len(y_pred), -1)
+            for i, column in enumerate(columns.T):
+                data[name if columns.shape[1] == 1 else f"{name}_{i}"] = column
         pd.DataFrame(data).to_csv(f"{save_path}/{filename}", index=False)
 
     def save_model(self, save_path="history", filename="model.pkl"):
@@ -693,7 +480,8 @@ class BaseAnfis(BaseEstimator):
         Path(save_path).mkdir(parents=True, exist_ok=True)
         if filename[-4:] != ".pkl":
             filename += ".pkl"
-        pickle.dump(self, open(f"{save_path}/{filename}", 'wb'))
+        with open(Path(save_path) / filename, "wb") as stream:
+            pickle.dump(self, stream)
 
     @staticmethod
     def load_model(load_path="history", filename="model.pkl") -> EstimatorType:
@@ -714,805 +502,263 @@ class BaseAnfis(BaseEstimator):
         """
         if filename[-4:] != ".pkl":
             filename += ".pkl"
-        return pickle.load(open(f"{load_path}/{filename}", 'rb'))
-
-
-class BaseClassicAnfis(BaseAnfis):
-    """
-    A classical ANFIS (Adaptive Neuro-Fuzzy Inference System) model for classification tasks
-    with hybrid learning: gradient descent for premise parameters and least squares estimation
-    for consequent parameters.
-
-    This implementation supports customizable optimizers, early stopping, L2 regularization, and validation split.
-
-    Parameters
-    ----------
-    num_rules : int, default=10
-        Number of fuzzy rules in the ANFIS model.
-    mf_class : str, default="Gaussian"
-        Type of membership function to use (e.g., "Gaussian", "Triangular").
-    vanishing_strategy : str or None, optional
-        Strategy to handle vanishing gradients when combining membership values.
-        Can be one of {"prod", "mean", "blend"}. default='prod')
-    act_output : callable or None, default=None
-        Activation function to apply to the output layer (e.g., softmax for classification).
-    reg_lambda : float or None, optional
-        L2 regularization strength. If None, regularization is disabled.
-    epochs : int, default=1000
-        Number of training epochs.
-    batch_size : int, default=16
-        Batch size used for training.
-    optim : str, default="Adam"
-        Name of the optimizer. Must be one of the supported optimizers.
-    optim_params : dict or None, default=None
-        Dictionary of optimizer hyperparameters (e.g., learning rate).
-    early_stopping : bool, default=True
-        Whether to apply early stopping during training.
-    n_patience : int, default=10
-        Number of epochs to wait before early stopping if no improvement.
-    epsilon : float, default=0.001
-        Minimum change in loss to qualify as improvement for early stopping.
-    valid_rate : float, default=0.1
-        Percentage of data to use for validation split.
-    seed : int, default=42
-        Random seed for reproducibility.
-    verbose : bool, default=True
-        Whether to print progress during training.
-    device : str, optional (default = None)
-        Device to run the model on (e.g., "cpu" or "gpu").
-
-    Attributes
-    ----------
-    network : CustomANFIS
-        The core ANFIS model with fuzzy rules and trainable layers.
-    optimizer : torch.optim.Optimizer
-        Optimizer instance based on the specified strategy.
-    criterion : torch.nn.Module
-        Loss function used (e.g., CrossEntropyLoss for classification).
-    early_stopper : EarlyStopper or None
-        Instance of early stopping monitor (if enabled).
-    """
-
-    SUPPORTED_OPTIMIZERS = [
-        "Adafactor", "Adadelta", "Adagrad", "Adam",
-        "Adamax", "AdamW", "ASGD", "LBFGS", "NAdam",
-        "RAdam", "RMSprop", "Rprop", "SGD", "SparseAdam",
-    ]
-
-    def __init__(self, num_rules=10, mf_class="Gaussian", vanishing_strategy="prod", act_output=None,
-                 reg_lambda=None, epochs=1000, batch_size=16, optim="Adam", optim_params=None,
-                 early_stopping=True, n_patience=10, epsilon=0.001, valid_rate=0.1,
-                 seed=42, verbose=True, device=None):
-        """
-        Initialize the ANFIS with user-defined architecture, training parameters, and optimization settings.
-        """
-        super().__init__(num_rules, mf_class, "classification", vanishing_strategy=vanishing_strategy,
-                         act_output=act_output, reg_lambda=reg_lambda, seed=seed)
-        self.epochs = epochs
-        self.batch_size = batch_size
-        self.optim = optim
-        self.optim_params = optim_params if optim_params else {}
-        self.early_stopping = early_stopping
-        self.n_patience = n_patience
-        self.epsilon = epsilon
-        self.valid_rate = valid_rate
-        self.verbose = verbose
-        if device == 'gpu':
-            if torch.cuda.is_available():
-                self.device = 'cuda'
-            else:
-                raise ValueError("GPU is not available. Please set device to 'cpu'.")
-        else:
-            self.device = "cpu"
-
-        # Internal attributes for model, optimizer, and early stopping
-        self.size_input = None
-        self.size_output = None
-        self.network = None
-        self.optimizer = None
-        self.criterion = None
-        self.patience_count = None
-        self.valid_mode = False
-        self.early_stopper = None
-
-    def build_model(self):
-        """
-        Construct the ANFIS model, optimizer, and loss criterion.
-
-        This method:
-        - Instantiates the ANFIS network based on current configuration.
-        - Configures the optimizer for trainable (non-consequent) parameters.
-        - Selects the loss function based on task type.
-        - Initializes early stopping if enabled.
-        """
-        if self.early_stopping:
-            # Initialize early stopper if early stopping is enabled
-            self.early_stopper = EarlyStopper(patience=self.n_patience, epsilon=self.epsilon)
-
-        # Define model, optimizer, and loss criterion based on task
-        self.network = CustomANFIS(self.size_input, self.num_rules, self.size_output,
-                                   self.mf_class, self.task, self.vanishing_strategy,
-                                   self.act_output, self.reg_lambda, self.seed).to(self.device)
-        # Freeze consequent parameters during GD
-        params = [p for name, p in self.network.named_parameters() if 'coeffs' not in name]
-        self.optimizer = getattr(torch.optim, self.optim)(params, **self.optim_params)
-
-        # Select loss function based on task type
-        if self.task == "classification":
-            self.criterion = nn.CrossEntropyLoss()
-        elif self.task == "binary_classification":
-            self.criterion = nn.BCEWithLogitsLoss()
-        else:
-            self.criterion = nn.MSELoss()
-
-    def process_data(self, X, y, **kwargs):
-        """
-        Process and prepare data for training.
-
-        Parameters
-        ----------
-        X : array-like
-            Feature data for training.
-        y : array-like
-            Target labels or values for training.
-        **kwargs : additional keyword arguments
-            Additional parameters for data processing, if needed.
-        """
-        pass  # Placeholder for data processing logic
-
-    def _fit(self, data, **kwargs):
-        """
-        Train the ANFIS model using hybrid learning: gradient descent for the
-        premise parameters and least squares estimation for consequent parameters.
-
-        Parameters
-        ----------
-        data : tuple
-            A tuple containing (train_loader, X_valid_tensor, y_valid_tensor) for training and validation.
-        **kwargs : additional keyword arguments
-            Additional parameters for training, if needed.
-
-        Notes
-        -----
-        - Early stopping is applied if enabled.
-        - Training loss (and validation loss, if applicable) is printed per epoch when verbose=True.
-        - Least squares estimation is applied at each batch step to update the consequent parameters.
-        """
-        # Unpack training and validation data
-        train_loader, X_valid_tensor, y_valid_tensor = data
-
-        # Start training
-        self.loss_train = []
-        for epoch in range(self.epochs):
-            self.network.train()  # Set model to training mode
-
-            # Initialize total loss for this epoch
-            total_loss = 0.0
-
-            # # Update consequent parameters using LSE for all training data
-            # X_all = torch.cat([x for x, _ in train_loader], dim=0)
-            # y_all = torch.cat([y for _, y in train_loader], dim=0)
-            # self.network.update_output_weights_by_least_squares(X_all.detach(), y_all.detach())
-
-            # Training step over batches
-            for batch_X, batch_y in train_loader:
-                self.optimizer.zero_grad()  # Clear gradients
-                # Update consequent parameters using LSE
-                self.network.update_output_weights_by_least_squares(batch_X.detach(), batch_y.detach())
-
-                # Forward pass
-                pred = self.network(batch_X)
-
-                # Compute loss with L2 regularization (only for trainable parameters)
-                l2_reg = sum(torch.sum(param ** 2) for name, param in self.network.named_parameters() if
-                             param.requires_grad and 'coeffs' not in name)
-                loss = self.criterion(pred, batch_y)  + self.reg_lambda * l2_reg # Compute loss
-
-                # Backpropagation and optimization
-                loss.backward()
-                self.optimizer.step()
-
-                total_loss += loss.item()  # Accumulate batch loss
-
-            # Calculate average training loss for this epoch
-            avg_loss = total_loss / len(train_loader)
-            self.loss_train.append(avg_loss)
-
-            # Perform validation if validation mode is enabled
-            if self.valid_mode:
-                self.network.eval()  # Set model to evaluation mode
-                with torch.no_grad():
-                    val_output = self.network(X_valid_tensor)
-                    val_loss = self.criterion(val_output, y_valid_tensor)
-
-                # Early stopping based on validation loss
-                if self.early_stopping and self.early_stopper.early_stop(val_loss):
-                    print(f"Early stopping at epoch {epoch + 1}")
-                    break
-                if self.verbose:
-                    print(f"Epoch: {epoch + 1}, Train Loss: {avg_loss:.6f}, Validation Loss: {val_loss:.6f}")
-            else:
-                # Early stopping based on training loss if no validation is used
-                if self.early_stopping and self.early_stopper.early_stop(avg_loss):
-                    print(f"Early stopping at epoch {epoch + 1}")
-                    break
-                if self.verbose:
-                    print(f"Epoch: {epoch + 1}, Train Loss: {avg_loss:.6f}")
+        with open(Path(load_path) / filename, "rb") as stream:
+            return pickle.load(stream)
 
 
 class BaseGdAnfis(BaseAnfis):
-    """
-    A gradient-based Adaptive Neuro-Fuzzy Inference System (ANFIS) base class using PyTorch.
+    """Mini-batch gradient training with optional validation and early stopping."""
 
-    This class supports training an ANFIS model using various gradient descent optimizers
-    provided by PyTorch. It includes options for early stopping, regularization, and model
-    validation.
-
-    Attributes
-    ----------
-    SUPPORTED_OPTIMIZERS : list of str
-        List of supported PyTorch optimizer names.
-
-    epochs : int
-        Number of training epochs.
-
-    batch_size : int
-        Mini-batch size used for gradient-based optimization.
-
-    optim : str
-        Name of the optimizer to use (must be in SUPPORTED_OPTIMIZERS).
-
-    optim_params : dict
-        Parameters to initialize the optimizer.
-
-    early_stopping : bool
-        Whether to apply early stopping during training.
-
-    n_patience : int
-        Number of epochs with no improvement after which training is stopped.
-
-    epsilon : float
-        Minimum change in the monitored loss to qualify as an improvement.
-
-    valid_rate : float
-        Proportion of the training data to be used for validation.
-
-    verbose : bool
-        Whether to print logs during training.
-
-    size_input : int
-        Number of input features (set during data processing).
-
-    size_output : int
-        Number of output features (set during data processing).
-
-    network : CustomANFIS
-        The ANFIS model instance.
-
-    optimizer : torch.optim.Optimizer
-        The PyTorch optimizer instance.
-
-    criterion : torch.nn.Module
-        Loss function used for training.
-
-    patience_count : int or None
-        Counter for tracking early stopping patience.
-
-    valid_mode : bool
-        Whether validation mode is enabled.
-
-    early_stopper : EarlyStopper or None
-        Instance managing early stopping logic.
-
-    Parameters
-    ----------
-    num_rules : int, optional
-        Number of fuzzy rules (default is 10).
-
-    mf_class : str, optional
-        Type of membership function to use (default is "Gaussian").
-
-    vanishing_strategy : str, optional
-        Strategy to compute rule strengths (to avoid gradient vanishing too), e.g., "prod" or "min" (default is "prod").
-
-    act_output : callable or None, optional
-        Activation function for the output layer (default is None).
-
-    reg_lambda : float or None, optional
-        Regularization parameter for L2 loss (default is None).
-
-    epochs : int, optional
-        Number of training epochs (default is 1000).
-
-    batch_size : int, optional
-        Batch size for training (default is 16).
-
-    optim : str, optional
-        Optimizer name from SUPPORTED_OPTIMIZERS (default is "Adam").
-
-    optim_params : dict or None, optional
-        Parameters for optimizer initialization (default is None).
-
-    early_stopping : bool, optional
-        Enable or disable early stopping (default is True).
-
-    n_patience : int, optional
-        Patience threshold for early stopping (default is 10).
-
-    epsilon : float, optional
-        Minimum improvement threshold for early stopping (default is 0.001).
-
-    valid_rate : float, optional
-        Validation split ratio from training data (default is 0.1).
-
-    seed : int, optional
-        Random seed for reproducibility (default is 42).
-
-    verbose : bool, optional
-        Enable verbose output (default is True).
-
-    device : str, optional (default = None)
-        Device to run the model on (e.g., "cpu" or "gpu").
-
-    Methods
-    -------
-    build_model():
-        Build and initialize the ANFIS network, optimizer, and loss function.
-
-    process_data(X, y, **kwargs):
-        Prepares input features and targets for training (to be implemented in subclass).
-
-    _fit(data, **kwargs):
-        Trains the ANFIS model using mini-batch gradient descent and early stopping.
-    """
-
-    SUPPORTED_OPTIMIZERS = [
-        "Adafactor", "Adadelta", "Adagrad", "Adam",
-        "Adamax", "AdamW", "ASGD", "LBFGS", "NAdam",
-        "RAdam", "RMSprop", "Rprop", "SGD", "SparseAdam",
-    ]
+    hybrid = False
+    SUPPORTED_OPTIMIZERS = [name for name in (
+        "Adafactor", "Adadelta", "Adagrad", "Adam", "Adamax", "AdamW", "ASGD",
+        "LBFGS", "NAdam", "RAdam", "RMSprop", "Rprop", "SGD",
+    ) if hasattr(torch.optim, name)]
 
     def __init__(self, num_rules=10, mf_class="Gaussian", vanishing_strategy="prod", act_output=None,
                  reg_lambda=None, epochs=1000, batch_size=16, optim="Adam", optim_params=None,
                  early_stopping=True, n_patience=10, epsilon=0.001, valid_rate=0.1,
                  seed=42, verbose=True, device=None):
-        """
-        Initialize the ANFIS with user-defined architecture, training parameters, and optimization settings.
-        """
-        super().__init__(num_rules, mf_class, "classification", vanishing_strategy=vanishing_strategy,
-                         act_output=act_output, reg_lambda=reg_lambda, seed=seed)
+        super().__init__(num_rules, mf_class, vanishing_strategy=vanishing_strategy, act_output=act_output,
+                         reg_lambda=reg_lambda, seed=seed)
         self.epochs = epochs
         self.batch_size = batch_size
         self.optim = optim
-        self.optim_params = optim_params if optim_params else {}
+        self.optim_params = optim_params
         self.early_stopping = early_stopping
         self.n_patience = n_patience
         self.epsilon = epsilon
         self.valid_rate = valid_rate
         self.verbose = verbose
-        if device == 'gpu':
-            if torch.cuda.is_available():
-                self.device = 'cuda'
-            else:
-                raise ValueError("GPU is not available. Please set device to 'cpu'.")
-        else:
-            self.device = "cpu"
+        self.device = device
 
-        # Internal attributes for model, optimizer, and early stopping
-        self.size_input = None
-        self.size_output = None
-        self.network = None
-        self.optimizer = None
-        self.criterion = None
-        self.patience_count = None
-        self.valid_mode = False
-        self.early_stopper = None
+    def _device(self):
+        if self.device in ("gpu", "cuda"):
+            if not torch.cuda.is_available():
+                raise ValueError("CUDA is unavailable. Use device='cpu'.")
+            return "cuda"
+        if self.device not in (None, "cpu"):
+            raise ValueError("device must be None, 'cpu', 'gpu' or 'cuda'")
+        return "cpu"
+
+    def process_data(self, X, y, validation_data=None):
+        """Encode labels and create a shuffled loader with a separate random generator."""
+        self.device_ = self._device()
+        train, valid = self._split(X, y, validation_data)
+        generator = None if self.seed is None else torch.Generator().manual_seed(int(self.seed))
+        loader = DataLoader(TensorDataset(*train), batch_size=self.batch_size, shuffle=True, generator=generator)
+        return loader, *valid
 
     def build_model(self):
-        """
-        Build and initialize the ANFIS model, optimizer, and criterion based on user specifications.
+        """Build a fresh network and optimizer on each fit."""
+        if self.optim not in self.SUPPORTED_OPTIMIZERS:
+            raise ValueError(f"Unsupported optimizer: {self.optim}")
+        self.early_stopper = EarlyStopper(self.n_patience, self.epsilon) if self.early_stopping else None
+        self.network = self._make_network().to(self.device_)
+        if self.hybrid:
+            self.network.coeffs.requires_grad_(False)
+        params = [p for p in self.network.parameters() if p.requires_grad]
+        self.optimizer = getattr(torch.optim, self.optim)(params, **(self.optim_params or {}))
+        self.criterion = {"classification": nn.CrossEntropyLoss, "binary_classification": nn.BCEWithLogitsLoss}.get(
+            self.task, nn.MSELoss
+        )()
 
-        This function sets up the model structure, optimizer type and parameters,
-        and loss criterion depending on the task type (classification or regression).
-        """
-        if self.early_stopping:
-            # Initialize early stopper if early stopping is enabled
-            self.early_stopper = EarlyStopper(patience=self.n_patience, epsilon=self.epsilon)
+    def fit(self, X, y, validation_data=None):
+        """Train on X and y. An explicit (X_valid, y_valid) pair overrides valid_rate."""
+        self.__dict__.pop("is_fitted_", None)
+        if not isinstance(self.epochs, Integral) or self.epochs < 1:
+            raise ValueError("epochs must be a positive integer")
+        with _seeded(self.seed, self._device()):
+            data = self.process_data(X, y, validation_data)
+            self.build_model()
+            self._fit(data)
+        self.is_fitted_ = True
+        return self
 
-        # Define model, optimizer, and loss criterion based on task
-        self.network = CustomANFIS(self.size_input, self.num_rules, self.size_output,
-                                   self.mf_class, self.task, self.vanishing_strategy,
-                                   self.act_output, self.reg_lambda, self.seed).to(self.device)
-        self.optimizer = getattr(torch.optim, self.optim)(self.network.parameters(), **self.optim_params)
+    def _train_batch(self, X, y):
+        def closure():
+            self.optimizer.zero_grad()
+            loss = self.criterion(self.network(X), y)
+            if self.reg_lambda:
+                loss = loss + self.reg_lambda * sum(p.square().sum() for p in self.network.parameters() if p.requires_grad)
+            loss.backward()
+            return loss
 
-        # Select loss function based on task type
-        if self.task == "classification":
-            self.criterion = nn.CrossEntropyLoss()
-        elif self.task == "binary_classification":
-            self.criterion = nn.BCEWithLogitsLoss()
-        else:
-            self.criterion = nn.MSELoss()
+        if isinstance(self.optimizer, torch.optim.LBFGS):
+            return self.optimizer.step(closure).item()
+        loss = closure()
+        self.optimizer.step()
+        return loss.item()
 
-    def process_data(self, X, y, **kwargs):
-        """
-        Process and prepare data for training.
-
-        Parameters
-        ----------
-        X : array-like
-            Feature data for training.
-        y : array-like
-            Target labels or values for training.
-        **kwargs : additional keyword arguments
-            Additional parameters for data processing, if needed.
-        """
-        pass  # Placeholder for data processing logic
-
-    def _fit(self, data, **kwargs):
-        """
-        Train the ANFIS model on the provided data.
-
-        Parameters
-        ----------
-        data : tuple
-            A tuple containing (train_loader, X_valid_tensor, y_valid_tensor) for training and validation.
-        **kwargs : additional keyword arguments
-            Additional parameters for training, if needed.
-        """
-        # Unpack training and validation data
-        train_loader, X_valid_tensor, y_valid_tensor = data
-
-        # Start training
-        self.loss_train = []
-        for epoch in range(self.epochs):
-            self.network.train()  # Set model to training mode
-
-            # Initialize total loss for this epoch
-            total_loss = 0.0
-
-            # Training step over batches
-            for batch_X, batch_y in train_loader:
-                self.optimizer.zero_grad()  # Clear gradients
-
-                # Step 1: forward pass
-                pred = self.network(batch_X)
-
-                # Step 2: compute loss with L2 regularization (only for trainable parameters)
-                l2_reg = sum(torch.sum(param ** 2) for name, param in self.network.named_parameters())
-                loss = self.criterion(pred, batch_y) + self.reg_lambda * l2_reg  # Compute loss
-
-                # Step 3: Backpropagation and optimization
-                loss.backward()
-                self.optimizer.step()
-
-                total_loss += loss.item()  # Accumulate batch loss
-
-            # Calculate average training loss for this epoch
-            avg_loss = total_loss / len(train_loader)
-            self.loss_train.append(avg_loss)
-
-            # Perform validation if validation mode is enabled
+    def _fit(self, data):
+        loader, X_valid, y_valid = data
+        self.loss_train, self.loss_valid = [], []
+        best_loss, best_state = float("inf"), None
+        if self.hybrid:
+            self.network.update_output_weights_by_least_squares(*loader.dataset.tensors)
+        for epoch in range(1, self.epochs + 1):
+            self.network.train()
+            total = sum(len(X) * self._train_batch(X, y) for X, y in loader)
+            train_loss = total / len(loader.dataset)
+            self.loss_train.append(train_loss)
+            self.network.eval()
+            if self.hybrid:
+                self.network.update_output_weights_by_least_squares(*loader.dataset.tensors)
+            monitored = train_loss
             if self.valid_mode:
-                self.network.eval()  # Set model to evaluation mode
                 with torch.no_grad():
-                    val_output = self.network(X_valid_tensor)
-                    val_loss = self.criterion(val_output, y_valid_tensor)
+                    monitored = self.criterion(self.network(X_valid), y_valid).item()
+                self.loss_valid.append(monitored)
+            if not np.isfinite(train_loss) or not np.isfinite(monitored):
+                raise FloatingPointError("Non-finite training or validation loss")
+            if monitored < best_loss:
+                self.best_epoch_ = epoch
+                best_loss = monitored
+                if self.early_stopping:
+                    best_state = deepcopy(self.network.state_dict())
+            if self.verbose:
+                validation = f", Validation loss: {monitored:.6f}" if self.valid_mode else ""
+                print(f"Epoch {epoch}, Train loss: {train_loss:.6f}{validation}")
+            if self.early_stopping and self.early_stopper.early_stop(monitored):
+                break
+        if best_state is not None:
+            self.network.load_state_dict(best_state)
 
-                # Early stopping based on validation loss
-                if self.early_stopping and self.early_stopper.early_stop(val_loss):
-                    print(f"Early stopping at epoch {epoch + 1}")
-                    break
-                if self.verbose:
-                    print(f"Epoch: {epoch + 1}, Train Loss: {avg_loss:.6f}, Validation Loss: {val_loss:.6f}")
-            else:
-                # Early stopping based on training loss if no validation is used
-                if self.early_stopping and self.early_stopper.early_stop(avg_loss):
-                    print(f"Early stopping at epoch {epoch + 1}")
-                    break
-                if self.verbose:
-                    print(f"Epoch: {epoch + 1}, Train Loss: {avg_loss:.6f}")
+
+class BaseClassicAnfis(BaseGdAnfis):
+    """Alternate premise updates and least squares on the entire training partition."""
+
+    hybrid = True
+
+
+class _BioObjective:
+    """Picklable MEALPY objective without a reference to the running optimizer."""
+
+    def __init__(self, network, train, valid, name, parallel):
+        self.network = network
+        self.train = train
+        self.evaluation = train if valid[0] is None else valid
+        self.name = name
+        self.parallel = parallel
+
+    @torch.no_grad()
+    def __call__(self, solution):
+        # PyTorch may share tensor storage across processes as well as threads.
+        network = deepcopy(self.network) if self.parallel else self.network
+        network.set_weights(solution)
+        network.update_output_weights_by_least_squares(*self.train)
+        X, y = self.evaluation
+        output = network(X)
+        task = "regression"
+        if network.task in ("classification", "binary_classification"):
+            task = "classification"
+            y = y.reshape(-1).long()
+            output = _probabilities(output)
+            if self.name not in PROBABILITY_METRICS:
+                output = output.argmax(dim=1)
+        params = {"X_shape": tuple(X.shape)} if self.name in ("AR2", "ACOD") else {}
+        metrics = get_metrics(task, y.numpy(), output.numpy(), {self.name: params}, testcase=None)
+        score = float(np.mean(metrics[self.name]))
+        if not np.isfinite(score):
+            raise ValueError(f"Non-finite fitness for {self.name}")
+        return score
 
 
 class BaseBioAnfis(BaseAnfis):
-    """
-    Base class for biologically-inspired ANFIS models using metaheuristic optimization.
+    """Optimize premises with MEALPY, fitting consequents only on training rows."""
 
-    This class serves as a base for integrating Adaptive Neuro-Fuzzy Inference Systems (ANFIS)
-    with metaheuristic algorithms (e.g., Genetic Algorithm, PSO, etc.) to optimize membership function
-    parameters and rule weights. The consequent parameters are learned using Least Squares Estimation (LSE)
-    in a hybrid-learning manner.
-
-    Parameters
-    ----------
-    num_rules : int, optional
-        Number of fuzzy rules in the ANFIS model (default is 10).
-    mf_class : str, optional
-        Type of membership function to use (e.g., "Gaussian", "Triangular") (default is "Gaussian").
-    vanishing_strategy : str or None, optional
-        Strategy to handle vanishing gradients when combining membership values.
-        Can be one of {"prod", "mean", "blend"} (default is "prod").
-    act_output : any, optional
-        Activation function to apply to the output layer (default is None).
-    reg_lambda : float or None, optional
-        L2 regularization strength for least squares estimation (default is None).
-    optim : str, optional
-        Name of the metaheuristic optimizer to use (default is "BaseGA").
-    optim_params : dict, optional
-        Dictionary of hyperparameters for the optimizer (default is None).
-    obj_name : str, optional
-        Name of the objective function for optimization (default is None).
-    seed : int, optional
-        Random seed for reproducibility (default is 42).
-    verbose : bool, optional
-        Whether to print logs during training (default is True).
-    lb : int, float, list, tuple, np.ndarray, optional.
-        Lower bounds for optimization (default is (-1.0,)).
-    ub : int, float, list, tuple, np.ndarray, optional.
-        Upper bounds for optimization (default is (1.0,)).
-    mode : str, optional
-        Mode for optimization (default is 'single').
-    n_workers : int, optional
-        Number of workers for parallel processing (default is None).
-    termination : any, optional
-        Termination criteria for optimization (default is None).
-
-    Attributes
-    ----------
-    SUPPORTED_OPTIMIZERS : list of str
-        List of supported optimizer names from the Mealpy library.
-    SUPPORTED_CLS_OBJECTIVES : dict
-        Dictionary of supported classification metrics from the `permetrics` library.
-    SUPPORTED_REG_OBJECTIVES : dict
-        Dictionary of supported regression metrics from the `permetrics` library.
-    optim : str
-        Name of the metaheuristic optimizer used.
-    optim_params : dict
-        Hyperparameters for the selected optimizer.
-    verbose : bool
-        Whether to print logs during training.
-    size_input : int
-        Number of input features (set during model build).
-    size_output : int
-        Number of output neurons (set during model build).
-    network : CustomANFIS
-        The core ANFIS network module.
-    optimizer : Optimizer
-        Metaheuristic optimizer instance.
-    obj_name : str
-        Name of the optimization objective function.
-    metric_class : permetrics object
-        Metric computation class for evaluating performance.
-
-    Methods
-    -------
-    set_optim_and_paras(optim, optim_params)
-        Sets the optimizer name and parameters.
-    build_model()
-        Constructs the ANFIS network and optimizer instance.
-    get_name()
-        Returns the name of the model based on optimizer settings.
-    _set_optimizer(optim, optim_params)
-        Internal method to initialize the optimizer.
-    _set_lb_ub(lb, ub, n_dims)
-        Validates and formats lower and upper bounds for optimization.
-    objective_function(solution)
-        Computes the loss/fitness value for a given solution vector.
-    _fit(data, lb, ub, mode, n_workers, termination, save_population, **kwargs)
-        Trains the ANFIS model using a metaheuristic-based optimization strategy.
-
-    Notes
-    -----
-    - This class supports hybrid learning by combining metaheuristics and LSE.
-    - Intended to be extended by specific regressors/classifiers in the library.
-    - Requires `CustomANFIS`, `Optimizer` from `mealpy`, and metrics from `permetrics`.
-    """
-
-    SUPPORTED_OPTIMIZERS = list(get_all_optimizers(verbose=False).keys())
+    SUPPORTED_OPTIMIZERS = list(get_all_optimizers(verbose=False))
     SUPPORTED_CLS_OBJECTIVES = get_all_classification_metrics()
     SUPPORTED_REG_OBJECTIVES = get_all_regression_metrics()
 
     def __init__(self, num_rules=10, mf_class="Gaussian", vanishing_strategy="prod", act_output=None,
                  reg_lambda=None, optim="BaseGA", optim_params=None, obj_name=None, seed=42, verbose=True,
-                 lb=None, ub=None, mode='single', n_workers=None, termination=None):
-        super().__init__(num_rules, mf_class, "classification", vanishing_strategy=vanishing_strategy,
-                         act_output=act_output, reg_lambda=reg_lambda, seed=seed)
+                 lb=None, ub=None, mode="single", n_workers=None, termination=None, valid_rate=None):
+        super().__init__(num_rules, mf_class, vanishing_strategy=vanishing_strategy, act_output=act_output,
+                         reg_lambda=reg_lambda, seed=seed)
         self.optim = optim
         self.optim_params = optim_params
+        self.obj_name = obj_name
         self.verbose = verbose
         self.lb = lb
         self.ub = ub
         self.mode = mode
         self.n_workers = n_workers
         self.termination = termination
-
-        # Initialize model parameters
-        self.size_input = None
-        self.size_output = None
-        self.network = None
-        self.optimizer = None
-        self.obj_name = obj_name
-        self.metric_class = None
+        self.valid_rate = valid_rate
 
     def set_optim_and_paras(self, optim=None, optim_params=None):
-        """
-        Sets the `optim` and `optim_params` parameters for this class.
-
-        Parameters
-        ----------
-        optim : str
-            The optimizer name to be set.
-        optim_params : dict
-            Parameters to configure the optimizer.
-        """
         self.optim = optim
         self.optim_params = optim_params
 
-    def _set_optimizer(self, optim=None, optim_params=None):
-        """
-        Validates the real optimizer based on the provided `optim` and `optim_pras`.
-
-        Parameters
-        ----------
-        optim : str or Optimizer
-            The optimizer name or instance to be set.
-        optim_params : dict, optional
-            Parameters to configure the optimizer.
-
-        Returns
-        -------
-        Optimizer
-            An instance of the selected optimizer.
-
-        Raises
-        ------
-        TypeError
-            If the provided optimizer is neither a string nor an instance of Optimizer.
-        """
+    def _set_optimizer(self, optim, optim_params):
         if isinstance(optim, str):
-            opt_class = get_optimizer_by_class(optim)
-            if isinstance(optim_params, dict):
-                return opt_class(**optim_params)
-            else:
-                return opt_class(epoch=300, pop_size=30)
-        elif isinstance(optim, Optimizer):
-            if isinstance(optim_params, dict):
-                if "name" in optim_params:  # Check if key exists and remove it
-                    optim.name = optim_params.pop("name")
-                optim.set_parameters(optim_params)
-            return optim
-        else:
-            raise TypeError(f"optimizer needs to set as a string and supported by Mealpy library.")
+            if optim not in self.SUPPORTED_OPTIMIZERS:
+                raise ValueError(f"Unknown MEALPY optimizer: {optim}")
+            params = {"epoch": 300, "pop_size": 30} if optim_params is None else optim_params
+            return get_all_optimizers(verbose=False)[optim](**params)
+        if isinstance(optim, Optimizer):
+            instance = deepcopy(optim)
+            params = dict(optim_params or {})
+            if "name" in params:
+                instance.name = params.pop("name")
+            if params:
+                instance.set_parameters(params)
+            return instance
+        raise TypeError("optim must be a MEALPY class name or Optimizer instance")
 
     def get_name(self):
-        """
-        Generate a descriptive name for the ANFIS model based on the optimizer.
-
-        Returns:
-            str: A string representing the name of the model, including details
-            about the optimizer used. If `self.optim` is a string, the name
-            will be formatted as "<self.optim_params>-ANFIS". Otherwise, it will
-            return "<self.optimizer.name>-ANFIS", assuming `self.optimizer` is an
-            object with a `name` attribute.
-
-        Notes:
-            - This method relies on the presence of `self.optim`, `self.optim_params`,
-              and `self.optimizer.name` attributes within the model instance.
-            - It is intended to provide a consistent naming scheme for model instances
-              based on the optimizer configuration.
-        """
         return f"{self.optimizer.name}-ANFIS-{self.optim_params}"
 
     def build_model(self):
-        """
-        Build and initialize the ANFIS model, optimizer, and loss criterion.
-
-        Notes
-        -----
-        - Initializes `CustomANFIS` with user settings.
-        - Instantiates a PyTorch optimizer for trainable parameters.
-        - Sets the appropriate loss function based on task type.
-        - Prepares early stopping monitor if enabled.
-        """
-        self.network = CustomANFIS(self.size_input, self.num_rules, self.size_output, self.mf_class, self.task,
-                                   self.vanishing_strategy, self.act_output, self.reg_lambda, self.seed)
-
+        self.network = self._make_network().eval()
         self.optimizer = self._set_optimizer(self.optim, self.optim_params)
 
-    def _set_lb_ub(self, lb=None, ub=None, n_dims=None):
-        """
-        Validates and sets the lower and upper bounds for optimization.
+    @staticmethod
+    def _set_lb_ub(lb, ub, n_dims):
+        def expand(value, default):
+            values = np.asarray(default if value is None else value, dtype=float).ravel()
+            if len(values) not in (1, n_dims) or not np.isfinite(values).all():
+                raise ValueError(f"Bounds must have length 1 or {n_dims} and be finite")
+            return np.broadcast_to(values, (n_dims,)).copy()
 
-        Parameters
-        ----------
-        lb : list, tuple, np.ndarray, int, or float, optional
-            The lower bounds for weights and biases in network.
-        ub : list, tuple, np.ndarray, int, or float, optional
-            The upper bounds for weights and biases in network.
-        n_dims : int
-            The number of dimensions.
+        lower, upper = expand(lb, -1), expand(ub, 1)
+        if np.any(lower >= upper):
+            raise ValueError("Every lower bound must be smaller than its upper bound")
+        return lower, upper
 
-        Returns
-        -------
-        tuple
-            A tuple containing validated lower and upper bounds.
-
-        Raises
-        ------
-        ValueError
-            If the bounds are not valid.
-        """
-        if lb is None:
-            lb = (-1.,) * n_dims
-        elif isinstance(lb, numbers.Number):
-            lb = (lb, ) * n_dims
-        elif isinstance(lb, (list, tuple, np.ndarray)):
-            if len(lb) == 1:
-                lb = np.array(lb * n_dims, dtype=float)
-            else:
-                lb = np.array(lb, dtype=float).ravel()
-
-        if ub is None:
-            ub = (1.,) * n_dims
-        elif isinstance(ub, numbers.Number):
-            ub = (ub, ) * n_dims
-        elif isinstance(ub, (list, tuple, np.ndarray)):
-            if len(ub) == 1:
-                ub = np.array(ub * n_dims, dtype=float)
-            else:
-                ub = np.array(ub, dtype=float).ravel()
-
-        if len(lb) != len(ub):
-            raise ValueError(f"Invalid lb and ub. Their length should be equal to 1 or {n_dims}.")
-
-        return np.array(lb).ravel(), np.array(ub).ravel()
-
-    def objective_function(self, solution=None):
-        """
-        Evaluates the fitness function for classification metrics based on the provided solution.
-
-        Parameters
-        ----------
-        solution : np.ndarray, default=None
-            The proposed solution to evaluate.
-
-        Returns
-        -------
-        result : float
-            The fitness value, representing the loss for the current solution.
-        """
-        X_train, y_train = self.data
-        self.network.set_weights(solution)
-        self.network.update_output_weights_by_least_squares(X_train, y_train)
-        y_pred = self.network(X_train).detach().cpu().numpy()
-        y_train = y_train.detach().cpu().numpy()
-        loss_train = self.metric_class(y_train, y_pred).get_metric_by_name(self.obj_name)[self.obj_name]
-        return np.mean([loss_train])
-
-    def _fit(self, X, y):
-        # Get data
-        n_dims = self.network.get_weights_size()
-        lb, ub = self._set_lb_ub(self.lb, self.ub, n_dims)
-        self.data = (X, y)
-
-        log_to = "console" if self.verbose else "None"
-        if self.obj_name is None:
-            raise ValueError("obj_name can't be None")
-        else:
-            if self.obj_name in self.SUPPORTED_REG_OBJECTIVES.keys():
-                minmax = self.SUPPORTED_REG_OBJECTIVES[self.obj_name]
-            elif self.obj_name in self.SUPPORTED_CLS_OBJECTIVES.keys():
-                minmax = self.SUPPORTED_CLS_OBJECTIVES[self.obj_name]
-            else:
-                raise ValueError("obj_name is not supported. Please check the library: permetrics to see the supported objective function.")
-        problem = {
-            "obj_func": self.objective_function,
-            "bounds": FloatVar(lb=lb, ub=ub),
-            "minmax": minmax,
-            "log_to": log_to,
-        }
+    def fit(self, X, y, validation_data=None):
+        """Search using validation fitness when provided, otherwise training fitness."""
+        self.__dict__.pop("is_fitted_", None)
+        self.device_ = "cpu"
+        objectives = self.SUPPORTED_CLS_OBJECTIVES if isinstance(self, ClassifierMixin) else self.SUPPORTED_REG_OBJECTIVES
+        if self.obj_name not in objectives:
+            raise ValueError(f"Unsupported objective for this task: {self.obj_name}")
+        if self.mode not in ("single", "swarm", "thread", "process"):
+            raise ValueError("mode must be single, swarm, thread or process")
+        if self.n_workers is not None and (self.mode in ("single", "swarm")
+                                           or not isinstance(self.n_workers, Integral) or self.n_workers < 2):
+            raise ValueError("n_workers must be at least 2 and is only used in thread or process mode")
+        with _seeded(self.seed):
+            train, valid = self._split(X, y, validation_data)
+            self.build_model()
+        if self.mode in ("thread", "process") and not self.optimizer.is_parallelizable:
+            raise ValueError(f"{self.optimizer.name} does not support parallel evaluation")
+        lb, ub = self._set_lb_ub(self.lb, self.ub, self.network.get_weights_size())
+        objective = _BioObjective(self.network, train, valid, self.obj_name, self.mode in ("thread", "process"))
+        problem = {"obj_func": objective, "bounds": FloatVar(lb=lb, ub=ub), "minmax": objectives[self.obj_name],
+                   "log_to": "console" if self.verbose else None}
         self.optimizer.solve(problem, mode=self.mode, n_workers=self.n_workers,
-                             termination=self.termination, seed=self.seed)
+                             termination=deepcopy(self.termination), seed=None if self.seed is None else int(self.seed))
         self.network.set_weights(self.optimizer.g_best.solution)
-        self.network.update_output_weights_by_least_squares(X, y)
-        self.loss_train = np.array(self.optimizer.history.list_global_best_fit)
+        self.network.update_output_weights_by_least_squares(*train)
+        self.loss_train = np.asarray(self.optimizer.history.list_global_best_fit)
+        self.fitness_history_ = self.loss_train
+        self.is_fitted_ = True
         return self
+
+    def objective_function(self, solution):
+        """Evaluate a premise vector on the original fitness partition without changing predictions."""
+        check_is_fitted(self, "is_fitted_")
+        objective = self.optimizer.problem.obj_func
+        return _BioObjective(self.network, objective.train, objective.evaluation, self.obj_name, True)(solution)

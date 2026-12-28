@@ -1,7 +1,7 @@
 #!/usr/bin/env python
-# Created by "Thieu" at 18:08, 14/04/2025 ----------%                                                                               
-#       Email: nguyenthieu2102@gmail.com            %                                                    
-#       Github: https://github.com/thieu1995        %                         
+# Created by "Thieu" at 18:08, 14/04/2025 ----------%
+#       Email: nguyenthieu2102@gmail.com            %
+#       Github: https://github.com/thieu1995        %
 # --------------------------------------------------%
 
 import numpy as np
@@ -55,10 +55,10 @@ def test_predict_proba(synthetic_dataset):
     proba = clf.predict_proba(X_test)
 
     assert isinstance(proba, np.ndarray)
-    assert proba.shape == (X_test.shape[0], 1) or proba.shape == (X_test.shape[0], 2)
+    assert proba.shape == (X_test.shape[0], 2)
     assert np.all(proba >= 0) and np.all(proba <= 1)
 
 
 def test_invalid_validation_rate():
     with pytest.raises(ValueError):
-        _ = AnfisClassifier(valid_rate=1.5).fit(np.random.rand(10, 4), np.random.randint(0, 2, size=10))
+        _ = AnfisClassifier(valid_rate=1.5).fit(np.ones((10, 4)), np.arange(10) % 2)

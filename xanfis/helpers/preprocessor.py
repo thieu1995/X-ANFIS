@@ -22,6 +22,7 @@ class OneHotEncoder:
         """Transform X into one-hot encoded format."""
         if self.categories_ is None:
             raise ValueError("The encoder has not been fitted yet.")
+        X = np.asarray(X).reshape(-1)
         one_hot = np.zeros((X.shape[0], len(self.categories_)), dtype=int)
         for i, val in enumerate(X):
             index = np.where(self.categories_ == val)[0][0]
@@ -54,7 +55,7 @@ class LabelEncoder:
 
     @staticmethod
     def check_y(y):
-        y = np.squeeze(np.asarray(y))
+        y = np.atleast_1d(np.squeeze(np.asarray(y)))
         if y.ndim != 1:
             raise ValueError("y label should have shape like 1-D vector.")
         return y
@@ -132,6 +133,7 @@ class TimeSeriesDifferencer:
     def __init__(self, interval=1):
         if interval < 1:
             raise ValueError("Interval for differencing must be at least 1.")
+        self.original_data = None
         self.interval = interval
 
     def difference(self, X):
@@ -211,27 +213,27 @@ class Data:
     def check_y(y):
         if y is None:
             return y
-        y = np.squeeze(np.asarray(y))
+        y = np.atleast_1d(np.squeeze(np.asarray(y)))
         if y.ndim == 1:
             y = np.reshape(y, (-1, 1))
         return y
 
     @staticmethod
     def scale(X, scaling_methods=('standard', ), list_dict_paras=None):
-        X = np.squeeze(np.asarray(X))
+        X = np.asarray(X)
         if X.ndim == 1:
             X = np.reshape(X, (-1, 1))
-        if X.ndim >= 3:
-            raise TypeError(f"Invalid X data type. It should be array-like with shape (n samples, m features)")
+        if X.ndim != 2:
+            raise TypeError("Invalid X data type. It should be array-like with shape (n samples, m features)")
         scaler = DataTransformer(scaling_methods=scaling_methods, list_dict_paras=list_dict_paras)
         data = scaler.fit_transform(X)
         return data, scaler
 
     @staticmethod
     def encode_label(y):
-        y = np.squeeze(np.asarray(y))
+        y = np.atleast_1d(np.squeeze(np.asarray(y)))
         if y.ndim != 1:
-            raise TypeError(f"Invalid y data type. It should be a vector / array-like with shape (n samples,)")
+            raise TypeError("Invalid y data type. It should be a vector / array-like with shape (n samples,)")
         scaler = LabelEncoder()
         data = scaler.fit_transform(y)
         return data, scaler
@@ -241,10 +243,11 @@ class Data:
         """
         The wrapper of the split_train_test function in scikit-learn library.
         """
-        self.X_train, self.X_test, self.y_train, self.y_test = train_test_split(self.X, self.y, test_size=test_size,
-                        train_size=train_size, random_state=random_state, shuffle=shuffle, stratify=stratify)
+        split = train_test_split(self.X, self.y, test_size=test_size, train_size=train_size,
+                                 random_state=random_state, shuffle=shuffle, stratify=stratify)
         if not inplace:
-            return self.X_train, self.X_test, self.y_train, self.y_test
+            return tuple(split)
+        self.X_train, self.X_test, self.y_train, self.y_test = split
 
     def set_train_test(self, X_train=None, y_train=None, X_test=None, y_test=None):
         """
