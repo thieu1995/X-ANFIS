@@ -216,6 +216,7 @@ class Data:
         self.y = self.check_y(y)
         self.name = name
         self.X_train, self.y_train, self.X_test, self.y_test = None, None, None, None
+        self.X_valid, self.y_valid = None, None
 
     @staticmethod
     def check_y(y):
@@ -228,10 +229,9 @@ class Data:
 
     @staticmethod
     def scale(X, scaling_methods=('standard', ), list_dict_paras=None):
-        X = np.asarray(X)
-        if X.ndim == 1:
-            X = np.reshape(X, (-1, 1))
-        if X.ndim != 2:
+        if np.ndim(X) == 1:
+            X = np.asarray(X).reshape(-1, 1)
+        if np.ndim(X) != 2:
             raise TypeError("Invalid X data type. It should be array-like with shape (n samples, m features)")
         scaler = DataTransformer(scaling_methods=scaling_methods, list_dict_paras=list_dict_paras)
         data = scaler.fit_transform(X)
@@ -258,6 +258,32 @@ class Data:
         if not inplace:
             return tuple(split)
         self.X_train, self.X_test, self.y_train, self.y_test = split
+        self.X_valid, self.y_valid = None, None
+
+    def split_train_valid_test(self, valid_size=0.2, test_size=0.2, random_state=42,
+                               shuffle=True, stratify=None, inplace=True):
+        """Split into training, validation and test sets using fractions of all rows.
+
+        Pass class labels as stratify for classification. Use shuffle=False and
+        stratify=None for chronological data. With inplace=False, return X_train,
+        X_valid, X_test, y_train, y_valid, y_test without modifying this object.
+        """
+        if not (0 < valid_size < 1 and 0 < test_size < 1 and valid_size + test_size < 1):
+            raise ValueError("valid_size and test_size must be positive fractions summing to less than one")
+        seed = random_state if shuffle else None
+        arrays = (self.X, self.y) if stratify is None else (self.X, self.y, stratify)
+        X_dev, X_test, y_dev, y_test, *labels = train_test_split(
+            *arrays, test_size=test_size, random_state=seed, shuffle=shuffle, stratify=stratify,
+        )
+        X_train, X_valid, y_train, y_valid = train_test_split(
+            X_dev, y_dev, test_size=int(np.ceil(valid_size * len(self.y))),
+            random_state=seed, shuffle=shuffle, stratify=labels[0] if labels else None,
+        )
+        if not inplace:
+            return X_train, X_valid, X_test, y_train, y_valid, y_test
+        self.X_train, self.X_valid, self.X_test = X_train, X_valid, X_test
+        self.y_train, self.y_valid, self.y_test = y_train, y_valid, y_test
+        return self
 
     def set_train_test(self, X_train=None, y_train=None, X_test=None, y_test=None):
         """
@@ -271,6 +297,7 @@ class Data:
         y_test : np.ndarray
         """
         self.X_train = X_train
+        self.X_valid, self.y_valid = None, None
         self.y_train = y_train
         self.X_test = X_test
         self.y_test = y_test

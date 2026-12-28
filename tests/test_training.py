@@ -63,9 +63,22 @@ def test_parallel_matches_synchronous_swarm(regression, mode):
 
     swarm, parallel = train("swarm"), train(mode)
     assert parallel.optimizer.mode == mode
+    assert parallel.mode_ == mode and parallel.n_workers_ == 2
     np.testing.assert_allclose(parallel.optimizer.g_best.solution, swarm.optimizer.g_best.solution)
     np.testing.assert_allclose(parallel.loss_train, swarm.loss_train)
     np.testing.assert_allclose(parallel.predict(X), swarm.predict(X))
+
+
+def test_worker_limits(monkeypatch):
+    monkeypatch.setattr(os, "cpu_count", lambda: 3)
+    model = BioAnfisRegressor(mode="process")
+    assert model._workers() == 2 and model.n_workers is None
+    with pytest.raises(ValueError, match="n_workers"):
+        model.set_params(n_workers=3)._workers()
+    monkeypatch.setattr(os, "cpu_count", lambda: 2)
+    with pytest.raises(ValueError, match="CPUs"):
+        model.set_params(n_workers=None)._workers()
+    assert model.set_params(mode="thread")._workers() == 4
 
 
 @pytest.mark.parametrize("model", [

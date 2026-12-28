@@ -6,7 +6,7 @@ import numpy as np
 import torch
 from sklearn.cluster import KMeans
 
-from xanfis.models.base_anfis import AnfisClassifierMixin, AnfisRegressorMixin, BaseAnfis, CustomANFIS, _seeded
+from xanfis.models.base_anfis import AnfisClassifierMixin, AnfisRegressorMixin, BaseAnfis, CustomANFIS, _seeded, _validation_pair
 
 
 class BaseKMeansAnfis(BaseAnfis):
@@ -38,8 +38,9 @@ class BaseKMeansAnfis(BaseAnfis):
         if any(isinstance(k, bool) or not isinstance(k, Integral) or k < 1 for k in self.rule_counts):
             raise ValueError("rule_counts must contain positive integers")
         counts = sorted(set(self.rule_counts))
-        if counts[-1] > len(np.unique(X.numpy(), axis=0)):
-            raise ValueError("rule_counts cannot exceed the number of distinct training rows")
+        distinct = len(np.unique(X.numpy(), axis=0))
+        if counts[-1] > distinct:
+            raise ValueError(f"rule_counts cannot exceed the number of distinct training rows ({distinct} samples)")
         if len(counts) > 1 and not self.valid_mode:
             raise ValueError("Selecting among rule counts requires validation data")
         if not np.isfinite(self.width_floor) or self.width_floor <= 0:
@@ -59,13 +60,15 @@ class BaseKMeansAnfis(BaseAnfis):
         return network.eval()
 
     @torch.no_grad()
-    def fit(self, X, y, validation_data=None):
+    def fit(self, X, y, validation_data=None, *, X_val=None, y_val=None):
         """Keep the smallest rule count attaining the minimum validation loss.
 
         The fitted estimator exposes ``num_rules_`` and a mapping ``validation_losses_``
-        from candidate counts to losses. Validation rows never enter the solve.
+        from candidate counts to losses. Supply validation_data or separate X_val
+        and y_val to override valid_rate. Validation rows never enter the solve.
         """
         self.__dict__.pop("is_fitted_", None)
+        validation_data = _validation_pair(validation_data, X_val, y_val)
         self.device_ = "cpu"
         with _seeded(self.seed):
             train, valid = self._split(X, y, validation_data)

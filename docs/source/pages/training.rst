@@ -15,6 +15,9 @@ their trainable parameters when the penalty is positive.
 Data partitions and reproducibility
 -----------------------------------
 
+See :doc:`sklearn` for runnable pipelines, grid search, validation routing
+and cross-validation with target transformations.
+
 * Keep test data out of scaling, fitting, stopping and rule selection. Use an
   outer split or cross-validation for reporting. For time series, use
   chronological splits.
@@ -23,7 +26,8 @@ Data partitions and reproducibility
   enough samples in each partition. Set the rate to zero or None to disable it.
   Bio defaults to training fitness. Classic, gradient and deep default to 10%
   validation and K-means to 20%.
-* Pass ``validation_data=(X_valid, y_valid)`` to override the internal split.
+* Pass ``validation_data=(X_valid, y_valid)`` or separate ``X_val`` and ``y_val``
+  to override the internal split.
   Fit preprocessing on the training partition first and transform both held-out
   partitions with the same fitted transformer. Splitting after preprocessing
   lets validation statistics influence the training features.
@@ -91,7 +95,9 @@ better for metrics such as BAS and lower is better for CEL or MSE.
 * ``swarm`` evaluates a generation sequentially with deferred updates.
 * ``thread`` and ``process`` evaluate candidates in parallel with isolated
   model parameters. Use a parallelizable optimizer and at least two workers.
-  MEALPY also limits process workers to CPU count minus one. Guard the entry
+  The thread limit is the smaller of 32 and CPU count plus four. The process
+  limit is the smaller of 61 and CPU count minus one. The default is four
+  workers capped at the mode's limit. Guard the entry
   point with ``if __name__ == "__main__"`` and use importable membership
   classes when spawning processes.
 
@@ -99,6 +105,15 @@ Compare synchronous runs with ``swarm``. Different update schedules need not
 produce identical trajectories. Limit numerical library threads per worker
 to avoid oversubscribing CPUs. A time-based termination limit also changes
 the number of evaluations across runs.
+
+Inspect ``mode_`` and ``n_workers_`` on the fitted estimator. Leave ``n_workers``
+unset for both sequential modes.
+
+.. literalinclude:: ../../../examples/exam_bio_execution.py
+   :language: python
+   :start-at: from sklearn.datasets
+
+The following example uses a separate validation set for candidate fitness.
 
 .. literalinclude:: ../../../examples/exam_bio_anfis_multi_class_classification.py
    :language: python
@@ -110,7 +125,7 @@ the number of evaluations across runs.
 Classification probabilities have one column per entry of ``classes_``, including
 two columns for binary problems. Use ``predict`` for label metrics and
 ``predict_proba`` for calibration, ranking or probability losses. Regression
-predictions retain shape (N, C), including (N, 1) for one target.
+predictions match the training target shape, either (N,) or (N, C).
 
 .. code-block:: python
 

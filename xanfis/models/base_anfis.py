@@ -9,8 +9,10 @@
 from contextlib import contextmanager
 from copy import deepcopy
 from numbers import Integral
+import os
 from pathlib import Path
 import pickle
+from threading import RLock
 from typing import TypeVar
 
 import numpy as np
@@ -23,14 +25,16 @@ from sklearn.base import BaseEstimator, ClassifierMixin, RegressorMixin
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import LabelEncoder
 from sklearn.utils.multiclass import check_classification_targets
-from sklearn.utils.validation import check_array, check_X_y, check_is_fitted
+from sklearn.utils.validation import check_array, check_is_fitted, column_or_1d
 
 from xanfis.helpers import membership_family as mfam
+from xanfis.helpers._validation import validate_data
 from xanfis.helpers.metric_util import (
     get_all_classification_metrics, get_all_regression_metrics, get_metrics, PROBABILITY_METRICS,
 )
 
 EstimatorType = TypeVar("EstimatorType", bound="BaseAnfis")
+_TORCH_RNG_LOCK = RLock()
 
 
 @contextmanager
@@ -42,7 +46,8 @@ def _seeded(seed, device="cpu"):
     if isinstance(seed, bool) or not isinstance(seed, Integral) or not 0 <= seed < 2**32:
         raise ValueError("seed must be None or an integer between 0 and 2**32 - 1")
     devices = [torch.cuda.current_device()] if device == "cuda" else []
-    with torch.random.fork_rng(devices=devices):
+    # fork_rng saves process-wide state. Concurrent seeded fits must not interleave.
+    with _TORCH_RNG_LOCK, torch.random.fork_rng(devices=devices):
         torch.default_generator.manual_seed(int(seed))
         if devices:
             torch.cuda.manual_seed(int(seed))
@@ -309,13 +314,24 @@ def _model_path(directory, filename):
     return path if path.suffix == ".pkl" else Path(str(path) + ".pkl")
 
 
-def _labels(y):
+def _labels(y, warn=False):
     y = np.asarray(y)
     if y.ndim == 2 and y.shape[1] > 1:
         if not np.isin(y, [0, 1]).all() or not (y.sum(axis=1) == 1).all():
             raise ValueError("Expected one-hot labels or a single label per row")
         return y.argmax(axis=1)
-    return y.reshape(-1)
+    return column_or_1d(y, warn=warn)
+
+
+def _validation_pair(validation_data, X_val, y_val):
+    """Keep tuple input and allow Pipeline to transform just the validation features."""
+    if X_val is not None or y_val is not None:
+        if validation_data is not None or X_val is None or y_val is None:
+            raise ValueError("Pass either validation_data=(X_val, y_val) or both X_val and y_val")
+        return X_val, y_val
+    if validation_data is not None and (not isinstance(validation_data, (list, tuple)) or len(validation_data) != 2):
+        raise ValueError("validation_data must be an (X_val, y_val) pair")
+    return validation_data
 
 
 def _probabilities(output):
@@ -349,11 +365,30 @@ class AnfisClassifierMixin(ClassifierMixin):
 
 
 class AnfisRegressorMixin(RegressorMixin):
-    """Return a matrix with one column per regression target."""
+    """Match the target dimensionality supplied on the first batch of a fit."""
+
+    def __sklearn_tags__(self):
+        tags = super().__sklearn_tags__()
+        tags.target_tags.multi_output = True
+        return tags
+
+    def _more_tags(self):
+        return {"multioutput": True}
 
     def predict(self, X):
         """Predict one or more continuous targets."""
-        return self._predict_tensor(X).cpu().numpy()
+        predictions = self._predict_tensor(X).cpu().numpy()
+        # Pickles from versions through 1.2.0 always returned a matrix.
+        if not hasattr(self, "target_ndim_"):
+            return predictions
+        predictions = predictions.astype(np.float64, copy=False)
+        return predictions.ravel() if self.target_ndim_ == 1 else predictions
+
+
+def _fitted_alias(name):
+    """Preserve the public 1.2.0 attribute names while storing fitted state with a trailing underscore."""
+    return property(lambda self: getattr(self, name + "_", None),
+                    lambda self, value: setattr(self, name + "_", value))
 
 
 class BaseAnfis(BaseEstimator):
@@ -361,26 +396,41 @@ class BaseAnfis(BaseEstimator):
 
     SUPPORTED_CLS_METRICS = get_all_classification_metrics()
     SUPPORTED_REG_METRICS = get_all_regression_metrics()
+    network = _fitted_alias("network")
+    optimizer = _fitted_alias("optimizer")
+    early_stopper = _fitted_alias("early_stopper")
+    criterion = _fitted_alias("criterion")
+    size_input = _fitted_alias("size_input")
+    size_output = _fitted_alias("size_output")
+    valid_mode = _fitted_alias("valid_mode")
+    loss_train = _fitted_alias("loss_train")
+    loss_valid = _fitted_alias("loss_valid")
 
     def __init__(self, num_rules, mf_class, task="classification", vanishing_strategy="prod",
                  act_output=None, reg_lambda=None, seed=None):
         self.num_rules = num_rules
         self.mf_class = mf_class
-        self.task = "regression" if isinstance(self, RegressorMixin) else task
+        self._initial_task = "regression" if isinstance(self, RegressorMixin) else task
         self.act_output = act_output
         self.vanishing_strategy = vanishing_strategy
         self.reg_lambda = reg_lambda
         self.seed = seed
-        self.network = None
-        self.loss_train = None
+
+    @property
+    def task(self):
+        return self.task_ if hasattr(self, "task_") else self._initial_task
 
     def __setstate__(self, state):
-        network = state.get("network")
+        network = state.get("network_", state.get("network"))
         if getattr(network, "_legacy_normalization", False):
             state.setdefault("n_features_in_", network.input_dim)
             state.setdefault("device_", str(network.coeffs.device))
             state.setdefault("is_fitted_", True)
             state.setdefault("valid_rate", None)
+        for key in ("network", "optimizer", "early_stopper", "criterion", "size_input", "size_output",
+                    "valid_mode", "loss_train", "loss_valid", "task"):
+            if key in state:
+                state[key + "_"] = state.pop(key)
         super().__setstate__(state)
 
     def __sklearn_is_fitted__(self):
@@ -397,46 +447,54 @@ class BaseAnfis(BaseEstimator):
         )()
 
     def _tensors(self, X, y):
-        features = torch.as_tensor(np.ascontiguousarray(X), dtype=torch.float32, device=self.device_)
+        features = torch.as_tensor(np.require(X, requirements=["C", "W"]), dtype=torch.float32, device=self.device_)
+        y = np.require(y, requirements=["C", "W"])
         if self.task == "classification":
             targets = torch.as_tensor(y, dtype=torch.long, device=self.device_)
         else:
             targets = torch.as_tensor(y, dtype=torch.float32, device=self.device_).reshape(len(X), -1)
         return features, targets
 
-    def _split(self, X, y, validation_data=None, classes=None):
-        X, y = check_X_y(X, y, dtype=np.float32, multi_output=True)
-        classification = isinstance(self, ClassifierMixin)
-        if classification:
-            y = _labels(y)
+    def _validate_batch(self, X, y, *, reset):
+        X, y = validate_data(self, X, y, reset=reset, dtype=np.float32, multi_output=True)
+        if isinstance(self, ClassifierMixin):
+            y = _labels(y, warn=reset)
             check_classification_targets(y)
+        else:
+            y = check_array(y, ensure_2d=False, dtype=np.float32, input_name="y")
+        return X, y
+
+    def _split(self, X, y, validation_data=None, classes=None):
+        X, y = self._validate_batch(X, y, reset=True)
+        classification = isinstance(self, ClassifierMixin)
         rate = self.valid_rate
         if rate is not None and not 0 <= rate < 1:
             raise ValueError("valid_rate must be None or in [0, 1)")
         self.valid_mode = validation_data is not None or bool(rate)
         if validation_data is not None:
-            X_val, y_val = check_X_y(*validation_data, dtype=np.float32, multi_output=True)
-            if X_val.shape[1] != X.shape[1]:
-                raise ValueError("Training and validation feature counts must match")
+            X_val, y_val = self._validate_batch(*validation_data, reset=False)
         elif rate:
             X, X_val, y, y_val = train_test_split(
                 X, y, test_size=rate, random_state=self.seed, stratify=y if classification else None,
             )
-        self.n_features_in_ = self.size_input = X.shape[1]
+        self.size_input = self.n_features_in_
+        self.n_train_samples_ = len(X)
+        self.n_validation_samples_ = len(X_val) if self.valid_mode else 0
         if classification:
             encoder = LabelEncoder().fit(y if classes is None else classes)
             self.classes_ = encoder.classes_
             if len(self.classes_) < 2:
-                raise ValueError("Training requires at least two classes")
+                raise ValueError("Training requires at least two classes, got one class")
             y = encoder.transform(y)
             if self.valid_mode:
-                y_val = encoder.transform(_labels(y_val))
+                y_val = encoder.transform(y_val)
             binary = len(self.classes_) == 2
-            self.task = "binary_classification" if binary else "classification"
+            self.task_ = "binary_classification" if binary else "classification"
             self.size_output = 1 if binary else len(self.classes_)
         else:
+            self.target_ndim_ = y.ndim
             self.size_output = 1 if y.ndim == 1 else y.shape[1]
-            self.task = "regression" if self.size_output == 1 else "multi_regression"
+            self.task_ = "regression" if self.size_output == 1 else "multi_regression"
             if self.valid_mode and y_val.reshape(len(X_val), -1).shape[1] != self.size_output:
                 raise ValueError("Training and validation target counts must match")
         train = self._tensors(X, y)
@@ -454,11 +512,9 @@ class BaseAnfis(BaseEstimator):
     @torch.no_grad()
     def _predict_tensor(self, X):
         check_is_fitted(self, "is_fitted_")
-        X = check_array(X, dtype=np.float32)
-        if X.shape[1] != self.n_features_in_:
-            raise ValueError(f"Expected {self.n_features_in_} features, got {X.shape[1]}")
+        X = validate_data(self, X, dtype=np.float32, reset=False)
         self.network.eval()
-        return self.network(torch.as_tensor(np.ascontiguousarray(X), device=self.device_))
+        return self.network(torch.as_tensor(np.require(X, requirements=["C", "W"]), device=self.device_))
 
     def evaluate(self, y_true, y_pred, list_metrics=None):
         """Evaluate predictions with PerMetrics names or a mapping of metric options."""
@@ -622,9 +678,10 @@ class BaseGdAnfis(BaseAnfis):
         self.optimizer = getattr(torch.optim, self.optim)(params, **(self.optim_params or {}))
         self.criterion = self._criterion()
 
-    def fit(self, X, y, validation_data=None):
-        """Train on X and y. An explicit (X_valid, y_valid) pair overrides valid_rate."""
+    def fit(self, X, y, validation_data=None, *, X_val=None, y_val=None):
+        """Train on X and y. Either validation_data or separate X_val and y_val override valid_rate."""
         self.__dict__.pop("is_fitted_", None)
+        validation_data = _validation_pair(validation_data, X_val, y_val)
         if not isinstance(self.epochs, Integral) or self.epochs < 1:
             raise ValueError("epochs must be a positive integer")
         with _seeded(self.seed, self._device()):
@@ -785,18 +842,34 @@ class BaseBioAnfis(BaseAnfis):
             raise ValueError("Every lower bound must be smaller than its upper bound")
         return lower, upper
 
-    def fit(self, X, y, validation_data=None):
-        """Search using validation fitness when provided, otherwise training fitness."""
+    def _workers(self):
+        if self.mode not in ("single", "swarm", "thread", "process"):
+            raise ValueError("mode must be single, swarm, thread or process")
+        if self.mode in ("single", "swarm"):
+            if self.n_workers is not None:
+                raise ValueError("n_workers is only used in thread or process mode")
+            return None
+        # MEALPY 3.1 defaults to four workers even on hosts where it rejects
+        # that count when passed explicitly. Respect its bounds in both cases.
+        cpus = os.cpu_count() or 1
+        limit = min(61, cpus - 1) if self.mode == "process" else min(32, cpus + 4)
+        if limit < 2:
+            raise ValueError("MEALPY process mode requires at least three CPUs. Use thread or swarm instead.")
+        if self.n_workers is None:
+            return min(4, limit)
+        if not isinstance(self.n_workers, Integral) or not 2 <= self.n_workers <= limit:
+            raise ValueError(f"n_workers must be an integer from 2 to {limit} for {self.mode} mode")
+        return int(self.n_workers)
+
+    def fit(self, X, y, validation_data=None, *, X_val=None, y_val=None):
+        """Use validation_data or separate X_val and y_val for fitness, otherwise follow valid_rate."""
         self.__dict__.pop("is_fitted_", None)
+        validation_data = _validation_pair(validation_data, X_val, y_val)
         self.device_ = "cpu"
         objectives = self.SUPPORTED_CLS_OBJECTIVES if isinstance(self, ClassifierMixin) else self.SUPPORTED_REG_OBJECTIVES
         if self.obj_name not in objectives:
             raise ValueError(f"Unsupported objective for this task: {self.obj_name}")
-        if self.mode not in ("single", "swarm", "thread", "process"):
-            raise ValueError("mode must be single, swarm, thread or process")
-        if self.n_workers is not None and (self.mode in ("single", "swarm")
-                                           or not isinstance(self.n_workers, Integral) or self.n_workers < 2):
-            raise ValueError("n_workers must be at least 2 and is only used in thread or process mode")
+        workers = self._workers()
         with _seeded(self.seed):
             train, valid = self._split(X, y, validation_data)
             self.build_model()
@@ -806,8 +879,10 @@ class BaseBioAnfis(BaseAnfis):
         objective = _BioObjective(self.network, train, valid, self.obj_name, self.mode in ("thread", "process"))
         problem = {"obj_func": objective, "bounds": FloatVar(lb=lb, ub=ub), "minmax": objectives[self.obj_name],
                    "log_to": "console" if self.verbose else None}
-        self.optimizer.solve(problem, mode=self.mode, n_workers=self.n_workers,
+        self.optimizer.solve(problem, mode=self.mode, n_workers=workers,
                              termination=deepcopy(self.termination), seed=None if self.seed is None else int(self.seed))
+        self.mode_ = self.optimizer.mode
+        self.n_workers_ = self.optimizer.n_workers
         self.network.set_weights(self.optimizer.g_best.solution)
         self.network.update_output_weights_by_least_squares(*train)
         self.loss_train = np.asarray(self.optimizer.history.list_global_best_fit)

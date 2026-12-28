@@ -4,9 +4,8 @@ import numpy as np
 import torch
 from sklearn.base import ClassifierMixin
 from sklearn.preprocessing import LabelEncoder
-from sklearn.utils.validation import check_X_y
 
-from xanfis.models.base_anfis import AnfisClassifierMixin, AnfisRegressorMixin, BaseAnfis, _labels, _seeded
+from xanfis.models.base_anfis import AnfisClassifierMixin, AnfisRegressorMixin, BaseAnfis, _seeded
 
 
 class BaseRlsAnfis(BaseAnfis):
@@ -46,13 +45,11 @@ class BaseRlsAnfis(BaseAnfis):
         return train
 
     def _next_batch(self, X, y, classes):
-        X, y = check_X_y(X, y, dtype=np.float32, multi_output=True)
-        if X.shape[1] != self.size_input:
-            raise ValueError("The feature count changed during partial_fit")
+        X, y = self._validate_batch(X, y, reset=False)
         if isinstance(self, ClassifierMixin):
             if classes is not None and not np.array_equal(np.unique(classes), self.classes_):
                 raise ValueError("The set of classes changed during partial_fit")
-            y = LabelEncoder().fit(self.classes_).transform(_labels(y))
+            y = LabelEncoder().fit(self.classes_).transform(y)
         elif y.reshape(len(X), -1).shape[1] != self.size_output:
             raise ValueError("The target count changed during partial_fit")
         return self._tensors(X, y)
@@ -80,6 +77,7 @@ class BaseRlsAnfis(BaseAnfis):
         self.network.coeffs.copy_(self.weights_.reshape_as(self.network.coeffs))
         self.loss_train.append(self._criterion()(self.network(X), y).item())
         self.n_samples_seen_ += len(X)
+        self.n_train_samples_ = self.n_samples_seen_
         self.is_fitted_ = True
         return self
 

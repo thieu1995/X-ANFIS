@@ -69,6 +69,7 @@ and multi-output regression.
    :maxdepth: 2
 
    pages/quick_start
+   pages/sklearn
    pages/training
    pages/xanfis
    pages/support

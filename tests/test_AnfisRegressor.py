@@ -24,7 +24,7 @@ def test_fit_predict_score(sample_data):
 
     y_pred = model.predict(X)
     assert isinstance(y_pred, np.ndarray)
-    assert y_pred.shape == y.reshape(-1, 1).shape
+    assert y_pred.shape == y.shape
 
     r2 = model.score(X, y)
     assert isinstance(r2, float)

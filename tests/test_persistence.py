@@ -28,6 +28,8 @@ def test_load_legacy_model(tmp_path, strategy, estimator, classes):
         network.act_output_ = torch.nn.Sigmoid() if classes == 2 else torch.nn.Softmax(dim=1)
     for attr in ("is_fitted_", "device_", "n_features_in_"):
         delattr(model, attr)
+    if not classes:
+        del model.target_ndim_  # Legacy regressors always returned a matrix.
     network._get_strength = LegacyStrength(network)
     with torch.no_grad():
         network.memberships[0].widths.fill_(-0.2)

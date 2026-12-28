@@ -6,9 +6,12 @@
 
 import numpy as np
 from scipy.stats import boxcox, yeojohnson
-from scipy.special import inv_boxcox, inv_boxcox1p
-from sklearn.base import BaseEstimator, TransformerMixin
+from scipy.special import boxcox as apply_boxcox, inv_boxcox, inv_boxcox1p
+from sklearn.base import BaseEstimator, OneToOneFeatureMixin, TransformerMixin
 from sklearn.preprocessing import StandardScaler, MinMaxScaler, MaxAbsScaler, RobustScaler
+from sklearn.utils.validation import check_array, check_is_fitted
+
+from xanfis.helpers._validation import validate_data
 
 
 class ObjectiveScaler:
@@ -94,11 +97,13 @@ class BoxCoxScaler(TransformerMixin, BaseEstimator):
         self.lmbda = lmbda
 
     def fit(self, X, y=None):
-        self.lmbda_ = boxcox(np.ravel(X))[1] if self.lmbda is None else self.lmbda
+        self.lmbda_ = np.apply_along_axis(lambda col: boxcox(col)[1], 0, X) if self.lmbda is None else self.lmbda
         return self
 
     def transform(self, X):
-        return boxcox(np.ravel(X), lmbda=self.lmbda_).reshape(np.shape(X))
+        if np.any(np.asarray(X) <= 0):
+            raise ValueError("Box-Cox requires strictly positive values")
+        return apply_boxcox(X, self.lmbda_)
 
     def inverse_transform(self, X):
         return inv_boxcox(X, self.lmbda_)
@@ -110,18 +115,27 @@ class YeoJohnsonScaler(TransformerMixin, BaseEstimator):
         self.lmbda = lmbda
 
     def fit(self, X, y=None):
-        self.lmbda_ = yeojohnson(np.ravel(X))[1] if self.lmbda is None else self.lmbda
+        def estimate(col):
+            return 1.0 if np.ptp(col) == 0 else yeojohnson(col)[1]
+
+        self.lmbda_ = np.apply_along_axis(estimate, 0, X) if self.lmbda is None else self.lmbda
         return self
 
     def transform(self, X):
-        return yeojohnson(np.ravel(X), lmbda=self.lmbda_).reshape(np.shape(X))
+        if np.ndim(self.lmbda_) == 0:
+            return yeojohnson(np.ravel(X), lmbda=float(self.lmbda_)).reshape(np.shape(X))
+        X = np.asarray(X)
+        if X.ndim != 2 or X.shape[1] != len(self.lmbda_):
+            raise ValueError("Expected the same features used during fit")
+        return np.column_stack([yeojohnson(col, lmbda=power) for col, power in zip(X.T, self.lmbda_)])
 
     def inverse_transform(self, X):
         X = np.asarray(X, dtype=float)
         result = np.empty_like(X)
         positive = X >= 0
-        result[positive] = inv_boxcox1p(X[positive], self.lmbda_)
-        result[~positive] = -inv_boxcox1p(-X[~positive], 2 - self.lmbda_)
+        powers = np.broadcast_to(self.lmbda_, X.shape)
+        result[positive] = inv_boxcox1p(X[positive], powers[positive])
+        result[~positive] = -inv_boxcox1p(-X[~positive], 2 - powers[~positive])
         return result
 
 
@@ -141,7 +155,8 @@ class SinhArcSinhScaler(TransformerMixin, BaseEstimator):
         return np.sinh((np.arcsinh(X) + self.epsilon) / self.delta)
 
 
-class DataTransformer(TransformerMixin, BaseEstimator):
+class DataTransformer(OneToOneFeatureMixin, TransformerMixin, BaseEstimator):
+    """Fit a sequence of reversible feature-wise transformations on training data."""
 
     SUPPORTED_SCALERS = {"standard": StandardScaler, "minmax": MinMaxScaler, "max-abs": MaxAbsScaler,
                          "log1p": Log1pScaler, "loge": LogeScaler, "sqrt": SqrtScaler,
@@ -152,7 +167,22 @@ class DataTransformer(TransformerMixin, BaseEstimator):
         self.scaling_methods = scaling_methods
         self.list_dict_paras = list_dict_paras
 
+    @property
+    def scalers(self):
+        return self.scalers_
+
+    def __setstate__(self, state):
+        if "scalers" in state:
+            state["scalers_"] = state.pop("scalers")
+        super().__setstate__(state)
+
+    def __sklearn_is_fitted__(self):
+        return hasattr(self, "scalers_")
+
     def fit(self, X, y=None):
+        self.__dict__.pop("scalers_", None)
+        # A step with copy=False must not change the data before fit_transform calls transform.
+        X = validate_data(self, X, dtype="numeric", reset=True, copy=True)
         methods = [self.scaling_methods] if isinstance(self.scaling_methods, str) else self.scaling_methods
         options = self.list_dict_paras
         if options is None:
@@ -161,22 +191,28 @@ class DataTransformer(TransformerMixin, BaseEstimator):
             options = [options]
         if not len(methods) or len(options) != len(methods):
             raise ValueError("Provide one parameter dictionary per scaling method")
-        self.scalers = []
+        scalers = []
         for method, params in zip(methods, options):
             if method not in self.SUPPORTED_SCALERS:
                 raise ValueError(f"Unknown scaling method: {method}")
             scaler = self.SUPPORTED_SCALERS[method](**params)
-            X = scaler.fit_transform(X)
-            self.scalers.append(scaler)
-        self.n_features_in_ = X.shape[1]
+            X = check_array(scaler.fit_transform(X))
+            scalers.append(scaler)
+        self.scalers_ = scalers
         return self
 
     def transform(self, X):
-        for scaler in self.scalers:
-            X = scaler.transform(X)
+        check_is_fitted(self, "scalers_")
+        X = validate_data(self, X, dtype="numeric", reset=False)
+        for scaler in self.scalers_:
+            X = check_array(scaler.transform(X))
         return X
 
     def inverse_transform(self, X):
-        for scaler in reversed(self.scalers):
+        check_is_fitted(self, "scalers_")
+        X = check_array(X)
+        if X.shape[1] != self.n_features_in_:
+            raise ValueError(f"Expected {self.n_features_in_} features, got {X.shape[1]}")
+        for scaler in reversed(self.scalers_):
             X = scaler.inverse_transform(X)
         return X

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Added a three-way data split and validation routing through scikit-learn pipelines.
+- Validate DataFrame columns across fit, validation, prediction and incremental updates. Fit Box-Cox and Yeo–Johnson per feature.
+- **Regression** now matches the training target shape. Use `y.reshape(-1, 1)` to retain column predictions. Older saved models keep their original shape until refit.
+- Tested all 12 estimators with grid search and out-of-fold predictions. Seeded fits isolate PyTorch state and MEALPY reports the effective mode and worker count.
+
 ## [1.2.0](https://github.com/thieu1995/X-ANFIS/releases/tag/v1.2.0) · 2026-12-28
 
 ### 🧠 New models
