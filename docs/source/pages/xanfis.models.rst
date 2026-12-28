@@ -40,3 +40,10 @@ Deep ANFIS
 .. automodule:: xanfis.models.deep_anfis
    :members:
    :show-inheritance:
+
+K-means ANFIS
+-------------
+
+.. automodule:: xanfis.models.cluster_anfis
+   :members:
+   :show-inheritance:

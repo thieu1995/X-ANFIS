@@ -333,6 +333,11 @@ class BaseAnfis(BaseEstimator):
         self.seed = seed
         return self
 
+    def _criterion(self):
+        return {"classification": nn.CrossEntropyLoss, "binary_classification": nn.BCEWithLogitsLoss}.get(
+            self.task, nn.MSELoss
+        )()
+
     def _tensors(self, X, y):
         features = torch.as_tensor(np.ascontiguousarray(X), dtype=torch.float32, device=self.device_)
         if self.task == "classification":
@@ -559,9 +564,7 @@ class BaseGdAnfis(BaseAnfis):
             self.network.coeffs.requires_grad_(False)
         params = [p for p in self.network.parameters() if p.requires_grad]
         self.optimizer = getattr(torch.optim, self.optim)(params, **(self.optim_params or {}))
-        self.criterion = {"classification": nn.CrossEntropyLoss, "binary_classification": nn.BCEWithLogitsLoss}.get(
-            self.task, nn.MSELoss
-        )()
+        self.criterion = self._criterion()
 
     def fit(self, X, y, validation_data=None):
         """Train on X and y. An explicit (X_valid, y_valid) pair overrides valid_rate."""

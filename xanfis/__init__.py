@@ -24,6 +24,7 @@ from xanfis.models.classic_anfis import AnfisClassifier, AnfisRegressor
 from xanfis.models.gd_anfis import GdAnfisClassifier, GdAnfisRegressor
 from xanfis.models.bio_anfis import BioAnfisClassifier, BioAnfisRegressor
 from xanfis.models.deep_anfis import DeepAnfisClassifier, DeepAnfisRegressor
+from xanfis.models.cluster_anfis import KMeansAnfisClassifier, KMeansAnfisRegressor
 
 __all__ = [
     "BaseMembership",
@@ -47,4 +48,6 @@ __all__ = [
     "BioAnfisRegressor",
     "DeepAnfisClassifier",
     "DeepAnfisRegressor",
+    "KMeansAnfisClassifier",
+    "KMeansAnfisRegressor",
 ]
