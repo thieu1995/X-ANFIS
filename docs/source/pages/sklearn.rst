@@ -4,7 +4,7 @@
 .. note::
 
    This development guide covers changes since 1.2.0. To run these examples,
-   check out ``dev/1.2.0`` and use ``python -m pip install -e ".[dev]"`` in the
+   check out ``dev/1.2.1`` and use ``python -m pip install -e ".[dev]"`` in the
    repository root. The published 1.2.0 package supports grid search and
    cross-validation. It uses ``validation_data`` for explicit validation.
 
@@ -69,6 +69,62 @@ For K-means, use ``{"model__rule_counts": [(2,), (4,)]}`` with
 .. literalinclude:: ../../../examples/exam_sklearn_grid_search.py
    :language: python
    :start-at: from sklearn.datasets
+
+Comparing Deep and Bio ANFIS
+-----------------------------
+
+Use the same folds and scoring function for all candidates. A list of
+dictionaries lets each family use its own search space. Each dictionary
+replaces the pipeline's ``model`` step before setting that model's parameters.
+The same approach works for all six classifier and regressor families.
+
+.. list-table:: Parameters for a pipeline step named model
+   :header-rows: 1
+   :widths: 24 76
+
+   * - Family
+     - Example grid keys
+   * - Classic
+     - ``model__num_rules``, ``model__reg_lambda``
+   * - Gradient
+     - ``model__batch_size``, ``model__optim_params``
+   * - Deep
+     - ``model__hidden_dims``, ``model__num_rules``
+   * - Bio
+     - ``model__optim``, ``model__optim_params``, ``model__num_rules``
+   * - K-means
+     - ``model__rule_counts``, ``model__width_floor``
+   * - RLS
+     - ``model__forgetting_factor``, ``model__reg_lambda``
+
+In the next two examples, each outer fold runs a new grid search. Inner
+folds select the family and its parameters. The outer folds evaluate that
+selection procedure. Finally, the search refits on the full development
+set before scoring the held-out test set. The small training budgets keep
+the examples fast. Scores can vary with the installed numerical libraries.
+
+Classification with stratified folds
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The Deep candidates vary their hidden layer widths. The Bio candidates
+vary the number of rules. MEALPY minimizes cross-entropy during training,
+while grid search compares all candidates by classification accuracy.
+
+.. literalinclude:: ../../../examples/exam_sklearn_deep_bio_classification.py
+   :language: python
+   :start-at: from sklearn.datasets
+
+Regression with out-of-fold predictions
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Here ``TransformedTargetRegressor`` wraps the pipeline inside the search,
+so parameter names start with ``regressor__model__``. Each inner training
+fold fits both scalers, and the reported MAE uses the original target units.
+The Bio grid varies the MEALPY budget using complete parameter dictionaries.
+
+.. literalinclude:: ../../../examples/exam_sklearn_deep_bio_regression.py
+   :language: python
+   :start-at: from sklearn.compose
 
 Explicit training, validation and test sets
 -------------------------------------------
