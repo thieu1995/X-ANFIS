@@ -1,44 +1,12 @@
-.. XANFIS documentation master file, created by
-   sphinx-quickstart on Sat May 20 16:59:33 2023.
-   You can adapt this file completely to your liking, but it should at least
-   contain the root `toctree` directive.
+X-ANFIS 1.1.0
+===================
 
-Welcome to XANFIS's documentation!
-==================================
+.. note::
 
-.. image:: https://img.shields.io/badge/release-1.1.0-yellow.svg
-   :target: https://github.com/thieu1995/X-ANFIS/releases
-
-.. image:: https://img.shields.io/pypi/wheel/gensim.svg
-   :target: https://pypi.python.org/pypi/xanfis
-
-.. image:: https://badge.fury.io/py/xanfis.svg
-   :target: https://badge.fury.io/py/xanfis
-
-.. image:: https://img.shields.io/pypi/pyversions/xanfis.svg
-   :target: https://www.python.org/
-
-.. image:: https://img.shields.io/pypi/dm/xanfis.svg
-   :target: https://img.shields.io/pypi/dm/xanfis.svg
-
-.. image:: https://github.com/thieu1995/X-ANFIS/actions/workflows/publish-package.yaml/badge.svg
-   :target: https://github.com/thieu1995/X-ANFIS/actions/workflows/publish-package.yaml
-
-.. image:: https://pepy.tech/badge/xanfis
-   :target: https://pepy.tech/project/xanfis
-
-.. image:: https://readthedocs.org/projects/xanfis/badge/?version=latest
-   :target: https://x-anfis.readthedocs.io/en/latest/?badge=latest
-
-.. image:: https://img.shields.io/badge/Chat-on%20Telegram-blue
-   :target: https://t.me/+fRVCJGuGJg1mNDg1
-
-.. image:: https://img.shields.io/badge/DOI-10.6084%2Fm9.figshare.28802531-blue
-   :target: https://doi.org/10.6084/m9.figshare.28802531
-
-.. image:: https://img.shields.io/badge/License-GPLv3-blue.svg
-   :target: https://www.gnu.org/licenses/gpl-3.0
-
+   This documentation was built from the `v1.1.0 source <https://github.com/thieu1995/X-ANFIS/tree/v1.1.0>`_
+   with an updated documentation environment. See the
+   `stable documentation <https://x-anfis.readthedocs.io/en/stable/>`_
+   for the current release.
 
 **X-ANFIS** (An Extensible and Cross-Learning ANFIS Framework for Machine Learning Tasks) is a Python
 framework designed for Adaptive Neuro-Fuzzy Inference Systems with high customizability and modern ML integration.

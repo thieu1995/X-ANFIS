@@ -1,11 +1,9 @@
-# Defining the exact version will make sure things don't break
-sphinx>=4.4.0
-sphinx_rtd_theme>=1.0.1
-readthedocs-sphinx-search>=0.1.1
-numpy>=1.17.1,<=1.26.0
-scipy>=1.7.1
-scikit-learn>=1.2.1
-pandas>=1.3.5,<2.2
-mealpy>=3.0.2
-permetrics>=2.0.0
-torch>=2.0.0
+sphinx==7.4.7
+sphinx-rtd-theme==3.0.2
+numpy==1.26.4
+scipy==1.13.1
+scikit-learn==1.5.2
+pandas==2.1.4
+permetrics==2.0.0
+torch==2.4.1
+mealpy==3.0.2
