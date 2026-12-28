@@ -30,7 +30,7 @@ copyright = '2025, Thieu'
 author = 'Thieu'
 
 # The full version, including alpha/beta/rc tags
-release = '0.1.0'
+release = '0.3.0'
 
 
 # -- General configuration ---------------------------------------------------
@@ -61,9 +61,24 @@ exclude_patterns = ['_build', 'Thumbs.db', '.DS_Store']
 #
 html_theme = 'sphinx_rtd_theme'
 
-html_theme_path = [sphinx_rtd_theme.get_html_theme_path()]
+autodoc_default_options = {'exclude-members': 'SUPPORTED_OPTIMIZERS,set_fit_request,set_score_request'}
 
 # Add any paths that contain custom static files (such as style sheets) here,
 # relative to this directory. They are copied after the builtin static files,
 # so a file named "default.css" will overwrite the builtin "default.css".
 # html_static_path = ['_static']
+
+# The legacy class docstrings also summarize attributes and methods that
+# autodoc indexes individually. Render their summaries as ordinary text.
+napoleon_use_ivar = True
+napoleon_custom_sections = ['Methods']
+
+
+def format_signatures(app, what, name, obj, options, lines):
+    # The archived docstrings list method signatures as plain text.
+    for index, line in enumerate(lines):
+        lines[index] = line.replace("**kwargs", r"\*\*kwargs")
+
+
+def setup(app):
+    app.connect("autodoc-process-docstring", format_signatures)
