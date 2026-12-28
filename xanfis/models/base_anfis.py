@@ -408,7 +408,8 @@ class BaseAnfis(BaseEstimator):
     def evaluate(self, y_true, y_pred, list_metrics=None):
         """Evaluate predictions with PerMetrics names or a mapping of metric options."""
         problem = "classification" if isinstance(self, ClassifierMixin) else "regression"
-        return get_metrics(problem, y_true, y_pred, list_metrics, testcase=None)
+        shape = (len(y_true), self.n_features_in_) if self.__sklearn_is_fitted__() else None
+        return get_metrics(problem, y_true, y_pred, list_metrics, testcase=None, X_shape=shape)
 
     def save_training_loss(self, save_path="history", filename="loss.csv"):
         """
@@ -439,7 +440,7 @@ class BaseAnfis(BaseEstimator):
         y_pred : array-like
             Model predictions.
         list_metrics : list of str, optional
-            Metrics for evaluation (default: ("RMSE", "MAE")).
+            Metrics for evaluation. Defaults depend on the task.
         save_path : str, optional
             Path to save the file (default: "history").
         filename : str, optional
@@ -662,8 +663,7 @@ class _BioObjective:
             output = _probabilities(output)
             if self.name not in PROBABILITY_METRICS:
                 output = output.argmax(dim=1)
-        params = {"X_shape": tuple(X.shape)} if self.name in ("AR2", "ACOD") else {}
-        metrics = get_metrics(task, y.numpy(), output.numpy(), {self.name: params}, testcase=None)
+        metrics = get_metrics(task, y.numpy(), output.numpy(), [self.name], testcase=None, X_shape=tuple(X.shape))
         score = float(np.mean(metrics[self.name]))
         if not np.isfinite(score):
             raise ValueError(f"Non-finite fitness for {self.name}")

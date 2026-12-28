@@ -65,7 +65,8 @@ The development version is `1.2.0.dev0`. These changes apply to the
   fitness is computed on the training partition as in 1.1.
 - PerMetrics 2.2.0 or later supplies regression and classification metric
   registries. Evaluation accepts per-metric options, including quantile,
-  averaging and calibration parameters. Examples cover BAS, APS, ECE, CEL
+  averaging and calibration parameters. Fitted estimators supply the feature
+  count for AR2, ACOD and RSE. Examples cover BAS, APS, ECE, CEL
   and WAPE. Regression evaluation defaults to MSE and MAE for Bio models.
 - Cross-validation scorers and MEALPY objectives select class labels or
   probabilities as appropriate. Scikit-learn scorers negate losses.
