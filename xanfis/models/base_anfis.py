@@ -380,12 +380,12 @@ class BaseAnfis(BaseEstimator):
         valid = self._tensors(X_val, y_val) if self.valid_mode else (None, None)
         return train, valid
 
-    def _make_network(self):
+    def _make_network(self, input_dim=None):
         # The estimator applies sigmoid/softmax once, only for probability prediction.
         activation = self.act_output
         if isinstance(self, ClassifierMixin) and activation in (None, "Sigmoid", "Softmax", "LogSoftmax"):
             activation = "Identity"
-        return CustomANFIS(self.size_input, self.num_rules, self.size_output, self.mf_class,
+        return CustomANFIS(input_dim or self.size_input, self.num_rules, self.size_output, self.mf_class,
                            self.task, self.vanishing_strategy, activation, self.reg_lambda)
 
     @torch.no_grad()

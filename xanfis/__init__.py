@@ -23,6 +23,7 @@ from xanfis.helpers.preprocessor import Data, DataTransformer
 from xanfis.models.classic_anfis import AnfisClassifier, AnfisRegressor
 from xanfis.models.gd_anfis import GdAnfisClassifier, GdAnfisRegressor
 from xanfis.models.bio_anfis import BioAnfisClassifier, BioAnfisRegressor
+from xanfis.models.deep_anfis import DeepAnfisClassifier, DeepAnfisRegressor
 
 __all__ = [
     "BaseMembership",
@@ -44,4 +45,6 @@ __all__ = [
     "GdAnfisRegressor",
     "BioAnfisClassifier",
     "BioAnfisRegressor",
+    "DeepAnfisClassifier",
+    "DeepAnfisRegressor",
 ]

@@ -33,3 +33,10 @@ xanfis.models.gd\_anfis module
    :members:
    :undoc-members:
    :show-inheritance:
+
+Deep ANFIS
+----------
+
+.. automodule:: xanfis.models.deep_anfis
+   :members:
+   :show-inheritance:
