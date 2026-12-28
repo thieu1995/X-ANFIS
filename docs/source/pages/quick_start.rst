@@ -1,19 +1,19 @@
 📦 Quick start
 ==============
 
-Use Python 3.8 or later. The 1.2 development series requires MEALPY 3.1.0 or
+Use Python 3.8 or later. X-ANFIS 1.2 requires MEALPY 3.1.0 or
 later and PerMetrics 2.2.0 or later. Install the
 `published package <https://pypi.org/project/xanfis/>`_ with pip.
 
 .. code-block:: console
 
-   $ python -m pip install xanfis
+   $ python -m pip install --upgrade xanfis
 
-For the new estimators and examples before release, install the development branch.
+To run the examples locally, check out the matching release and install it in editable mode.
 
 .. code-block:: console
 
-   $ git clone --branch dev/1.2.0 https://github.com/thieu1995/X-ANFIS.git
+   $ git clone --branch v1.2.0 https://github.com/thieu1995/X-ANFIS.git
    $ cd X-ANFIS
    $ python -m pip install -e ".[dev]"
    $ python -m examples.exam_gradient_anfis_multi_class_classification
@@ -38,6 +38,23 @@ before calculating errors.
 .. literalinclude:: ../../../examples/exam_classic_anfis_regression.py
    :language: python
    :start-at: from sklearn.datasets
+
+💾 Saving and loading models
+------------------------------
+
+Pass a full ``.pkl`` path or a directory and filename. Assign the result of
+``load_model`` to a variable. It returns a new estimator. Only load pickles from
+a trusted source. Save fitted preprocessing steps separately if needed.
+
+.. literalinclude:: ../../../examples/exam_save_load.py
+   :language: python
+   :start-at: from pathlib
+
+Version 1.2 can recover 1.1.0 files that fail with
+``AttributeError: 'CustomANFIS' object has no attribute '__get_strength_by_prod'``
+or the corresponding ``mean`` or ``blend`` errors. Keep the original file and
+check predictions on known inputs before saving a new copy. Dependency versions,
+custom layers and changes to membership functions can affect compatibility.
 
 🛠 Local checks
 ---------------

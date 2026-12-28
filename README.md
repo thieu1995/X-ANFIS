@@ -80,12 +80,11 @@ please check the [examples](https://github.com/thieu1995/X-ANFIS/tree/main/examp
 ## 📦 Installation
 
 X-ANFIS 1.2 requires Python 3.8+, MEALPY 3.1.0+ and PerMetrics 2.2.0+.
-To try the new estimators before release, run `python -m pip install .` from the `dev/1.2.0` checkout.
 
-Install the latest published version using pip
+Install or upgrade X-ANFIS with pip.
 
 ```bash
-pip install xanfis
+python -m pip install --upgrade xanfis
 ```
 
 After that, check the version to ensure successful installation:
