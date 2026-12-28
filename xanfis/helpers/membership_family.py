@@ -74,7 +74,11 @@ class GaussianMembership(BaseMembership):
         Returns:
             torch.Tensor: Tensor of membership values of shape (batch_size, input_dim).
         """
-        return torch.exp(-((X - self.centers) ** 2) / (2 * self.widths.abs().clamp_min(1e-6) ** 2))
+        if getattr(self, "_legacy_widths", False):
+            widths = self.widths.clamp_min(1e-8)
+        else:
+            widths = self.widths.abs().clamp_min(1e-6)
+        return torch.exp(-((X - self.centers) ** 2) / (2 * widths ** 2))
 
 
 class TrapezoidalMembership(BaseMembership):

@@ -199,19 +199,44 @@ class CustomANFIS(nn.Module):
             )
         self.coeffs = nn.Parameter(torch.zeros(num_rules, input_dim + 1, output_dim))
 
+    def _get_strength_by_mean(self, memberships):
+        return memberships.mean(dim=2)
+
+    def _get_strength_by_prod(self, memberships):
+        return memberships.prod(dim=2)
+
+    def _get_strength_by_blend(self, memberships):
+        product = self._get_strength_by_prod(memberships)
+        mean = self._get_strength_by_mean(memberships)
+        alpha = torch.sigmoid(-10 * ((product + 1e-8).log() + 6))
+        return (1 - alpha) * product + alpha * mean
+
+    def __setstate__(self, state):
+        # 1.1 stored a bound method. Only keep the strategy name when re-saving.
+        if state.pop("_get_strength", None) is not None:
+            state["_legacy_normalization"] = True
+        super().__setstate__(state)
+        if getattr(self, "_legacy_normalization", False):
+            for membership in self.memberships:
+                if isinstance(membership, mfam.GaussianMembership):
+                    membership._legacy_widths = True
+
     def _get_membership_strengths(self, X):
         memberships = torch.stack([membership(X) for membership in self.memberships], dim=1)
+        if getattr(self, "_legacy_normalization", False):
+            # Preserve the original predictions, including the 1.1 smoothing term.
+            strengths = getattr(self, "_get_strength_by_" + self.vanishing_strategy)(memberships)
+            return strengths / (strengths.sum(dim=1, keepdim=True) + 1e-8)
         if self.vanishing_strategy == "prod":
             # Normalize in log space to avoid losing every rule on wide inputs.
             log_values = memberships.clamp_min(torch.finfo(X.dtype).tiny).log()
             log_strengths = log_values.sum(dim=2).masked_fill((memberships <= 0).any(dim=2), -torch.inf)
             covered = torch.isfinite(log_strengths).any(dim=1, keepdim=True)
             return torch.softmax(torch.where(covered, log_strengths, 0.0), dim=1)
-        strengths = memberships.mean(dim=2)
         if self.vanishing_strategy == "blend":
-            product = memberships.prod(dim=2)
-            alpha = torch.sigmoid(-10 * ((product + 1e-8).log() + 6))
-            strengths = (1 - alpha) * product + alpha * strengths
+            strengths = self._get_strength_by_blend(memberships)
+        else:
+            strengths = self._get_strength_by_mean(memberships)
         total = strengths.sum(dim=1, keepdim=True)
         return torch.where(total > 0, strengths / total.clamp_min(torch.finfo(X.dtype).tiny), 1.0 / self.num_rules)
 
@@ -269,6 +294,21 @@ class CustomANFIS(nn.Module):
         return sum(p.numel() for p in self._premises())
 
 
+# Pickle looks up these *unmangled* method names before applying __setstate__.
+# Define only the three names used by 1.1.0, outside the class body.
+CustomANFIS.__get_strength_by_prod = CustomANFIS._get_strength_by_prod
+CustomANFIS.__get_strength_by_mean = CustomANFIS._get_strength_by_mean
+CustomANFIS.__get_strength_by_blend = CustomANFIS._get_strength_by_blend
+
+
+def _model_path(directory, filename):
+    path = Path(directory)
+    if filename == "model.pkl" and path.suffix == ".pkl" and not path.is_dir():
+        return path
+    path = path / filename
+    return path if path.suffix == ".pkl" else Path(str(path) + ".pkl")
+
+
 def _labels(y):
     y = np.asarray(y)
     if y.ndim == 2 and y.shape[1] > 1:
@@ -290,7 +330,13 @@ class AnfisClassifierMixin(ClassifierMixin):
 
     def predict_proba(self, X):
         """Return one column per class, including both binary classes."""
-        return _probabilities(self._predict_tensor(X)).cpu().numpy()
+        output = self._predict_tensor(X)
+        if getattr(self.network, "_legacy_normalization", False):
+            if isinstance(self.network.act_output_, nn.Sigmoid) and output.shape[1] == 1:
+                return torch.cat((1 - output, output), dim=1).cpu().numpy()
+            if isinstance(self.network.act_output_, nn.Softmax) and output.shape[1] > 1:
+                return output.cpu().numpy()
+        return _probabilities(output).cpu().numpy()
 
     def predict(self, X):
         """Predict labels in their original encoding."""
@@ -327,6 +373,15 @@ class BaseAnfis(BaseEstimator):
         self.seed = seed
         self.network = None
         self.loss_train = None
+
+    def __setstate__(self, state):
+        network = state.get("network")
+        if getattr(network, "_legacy_normalization", False):
+            state.setdefault("n_features_in_", network.input_dim)
+            state.setdefault("device_", str(network.coeffs.device))
+            state.setdefault("is_fitted_", True)
+            state.setdefault("valid_rate", None)
+        super().__setstate__(state)
 
     def __sklearn_is_fitted__(self):
         return getattr(self, "is_fitted_", False)
@@ -482,25 +537,24 @@ class BaseAnfis(BaseEstimator):
         Parameters
         ----------
         save_path : str, optional
-            Path to save the model (default: "history").
+            Directory or full .pkl path (default directory is "history").
         filename : str, optional
             Filename for saving model, with ".pkl" extension (default: "model.pkl").
         """
-        Path(save_path).mkdir(parents=True, exist_ok=True)
-        if filename[-4:] != ".pkl":
-            filename += ".pkl"
-        with open(Path(save_path) / filename, "wb") as stream:
+        path = _model_path(save_path, filename)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("wb") as stream:
             pickle.dump(self, stream)
 
     @staticmethod
     def load_model(load_path="history", filename="model.pkl") -> EstimatorType:
         """
-        Load a model from a pickle file.
+        Load a trusted pickle file and return the restored estimator.
 
         Parameters
         ----------
         load_path : str, optional
-            Path to load the model from (default: "history").
+            Directory or full .pkl path (default directory is "history").
         filename : str, optional
             Filename of the saved model (default: "model.pkl").
 
@@ -509,9 +563,7 @@ class BaseAnfis(BaseEstimator):
         BaseAnfis
             The loaded model.
         """
-        if filename[-4:] != ".pkl":
-            filename += ".pkl"
-        with open(Path(load_path) / filename, "rb") as stream:
+        with _model_path(load_path, filename).open("rb") as stream:
             return pickle.load(stream)
 
 
