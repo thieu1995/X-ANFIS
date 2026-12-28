@@ -4,9 +4,8 @@
 #       Github: https://github.com/thieu1995        %                         
 # --------------------------------------------------%
 
-import operator
 import numpy as np
-from numbers import Number
+from numbers import Real
 
 
 SEQUENCE = (list, tuple, np.ndarray)
@@ -15,29 +14,18 @@ REAL = (float, np.floating)
 
 
 def is_in_bound(value, bound):
-    ops = None
-    if type(bound) is tuple:
-        ops = operator.lt
-    elif type(bound) is list:
-        ops = operator.le
-    if bound[0] == float("-inf") and bound[1] == float("inf"):
-        return True
-    elif bound[0] == float("-inf") and ops(value, bound[1]):
-        return True
-    elif ops(bound[0], value) and bound[1] == float("inf"):
-        return True
-    elif ops(bound[0], value) and ops(value, bound[1]):
-        return True
-    return False
+    """Tuples specify open intervals, lists specify closed intervals."""
+    if not isinstance(bound, (tuple, list)) or len(bound) != 2:
+        raise ValueError("A bound must contain two endpoints")
+    lower, upper = bound
+    return lower < value < upper if isinstance(bound, tuple) else lower <= value <= upper
 
 
-def is_str_in_sequence(value: str, my_list: any):
-    if isinstance(value, str) and isinstance(my_list, SEQUENCE):
-        return True if value in my_list else False
-    return False
+def is_str_in_sequence(value, my_list):
+    return isinstance(value, str) and isinstance(my_list, SEQUENCE) and value in my_list
 
 
-def check_int(name: str, value: None, bound=None):
+def check_int(name: str, value, bound=None):
     if isinstance(value, DIGIT) and not isinstance(value, bool):
         if bound is None:
             return int(value)
@@ -47,8 +35,8 @@ def check_int(name: str, value: None, bound=None):
     raise ValueError(f"'{name}' is an integer {bound}.")
 
 
-def check_float(name: str, value: None, bound=None):
-    if isinstance(value, Number):
+def check_float(name: str, value, bound=None):
+    if isinstance(value, Real) and not isinstance(value, bool):
         if bound is None:
             return float(value)
         elif is_in_bound(value, bound):
@@ -67,35 +55,25 @@ def check_str(name: str, value: str, bound=None):
 
 def check_bool(name: str, value: bool, bound=(True, False)):
     if type(value) is bool:
-        if value in bound:
+        if bound is None or value in bound:
             return value
     bound = "" if bound is None else f"and value should be one of this: {bound}"
     raise ValueError(f"'{name}' is a boolean {bound}.")
 
 
-def check_tuple_int(name: str, values: None, bounds=None):
-    if isinstance(values, SEQUENCE) and len(values) > 1:
-        value_flag = [isinstance(item, DIGIT) for item in values]
-        if np.all(value_flag):
-            if bounds is not None and len(bounds) == len(values):
-                value_flag = [is_in_bound(item, bound) for item, bound in zip(values, bounds)]
-                if np.all(value_flag):
-                    return values
-            else:
-                return values
-    bounds = "" if bounds is None else f"and values should be in range: {bounds}"
-    raise ValueError(f"'{name}' are integer {bounds}.")
+def _check_sequence(name, values, bounds, check):
+    if not isinstance(values, SEQUENCE) or len(values) < 2:
+        raise ValueError(f"{name} must contain at least two numbers")
+    if bounds is not None and len(bounds) != len(values):
+        raise ValueError(f"{name} needs one bound per value")
+    for index, value in enumerate(values):
+        check(f"{name}[{index}]", value, None if bounds is None else bounds[index])
+    return values
 
 
-def check_tuple_float(name: str, values: tuple, bounds=None):
-    if isinstance(values, SEQUENCE) and len(values) > 1:
-        value_flag = [isinstance(item, Number) for item in values]
-        if np.all(value_flag):
-            if bounds is not None and len(bounds) == len(values):
-                value_flag = [is_in_bound(item, bound) for item, bound in zip(values, bounds)]
-                if np.all(value_flag):
-                    return values
-            else:
-                return values
-    bounds = "" if bounds is None else f"and values should be in range: {bounds}"
-    raise ValueError(f"'{name}' are float {bounds}.")
+def check_tuple_int(name, values, bounds=None):
+    return _check_sequence(name, values, bounds, check_int)
+
+
+def check_tuple_float(name, values, bounds=None):
+    return _check_sequence(name, values, bounds, check_float)

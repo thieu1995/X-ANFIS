@@ -26,25 +26,21 @@ class ObjectiveScaler:
         if self.obj_name == "sigmoid" or self.obj_name == "self":
             return data
         elif self.obj_name == "hinge":
-            data = np.squeeze(np.array(data))
-            data[np.where(data == 0)] = -1
-            return data
+            return np.where(np.asarray(data).reshape(-1) == 0, -1, 1)
         elif self.obj_name == "softmax":
-            data = self.ohe_scaler.transform(np.reshape(data, (-1, 1)))
-            return data
+            return self.ohe_scaler.transform(np.reshape(data, (-1, 1)))
+        raise ValueError(f"Unknown objective: {self.obj_name}")
 
     def inverse_transform(self, data):
         if self.obj_name == "sigmoid":
-            data = np.squeeze(np.array(data))
-            data = np.rint(data).astype(int)
-        elif self.obj_name == "hinge":
-            data = np.squeeze(np.array(data))
-            data = np.ceil(data).astype(int)
-            data[np.where(data == -1)] = 0
-        elif self.obj_name == "softmax":
-            data = np.squeeze(np.array(data))
-            data = np.argmax(data, axis=1)
-        return data
+            return (np.asarray(data).reshape(-1) > 0.5).astype(int)
+        if self.obj_name == "hinge":
+            return (np.asarray(data).reshape(-1) > 0).astype(int)
+        if self.obj_name == "softmax":
+            return np.argmax(np.atleast_2d(data), axis=1)
+        if self.obj_name == "self":
+            return data
+        raise ValueError(f"Unknown objective: {self.obj_name}")
 
 
 class Log1pScaler(TransformerMixin, BaseEstimator):

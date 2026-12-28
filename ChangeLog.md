@@ -39,6 +39,9 @@ The development version is `1.2.0.dev0`. These changes apply to the
   construction, negative widths and unordered breakpoints.
 - Fixed Yeo–Johnson transformation and inversion, transformer cloning,
   `split_train_test(inplace=False)` mutation and multi-output CSV export.
+- Preserved single-row sample dimensions during preprocessing. Encoders
+  report unseen labels with a ValueError. Corrected hinge predictions for
+  scores outside the unit interval and reject mismatched parameter bounds.
 
 ## 🎲 Reproducibility and validation
 

@@ -22,12 +22,11 @@ class OneHotEncoder:
         """Transform X into one-hot encoded format."""
         if self.categories_ is None:
             raise ValueError("The encoder has not been fitted yet.")
-        X = np.asarray(X).reshape(-1)
-        one_hot = np.zeros((X.shape[0], len(self.categories_)), dtype=int)
-        for i, val in enumerate(X):
-            index = np.where(self.categories_ == val)[0][0]
-            one_hot[i, index] = 1
-        return one_hot
+        labels = LabelEncoder.check_y(X)
+        mask = labels[:, None] == self.categories_
+        if not mask.any(axis=1).all():
+            raise ValueError("Unknown category")
+        return mask.astype(int)
 
     def fit_transform(self, X):
         """Fit the encoder to X and transform X."""
@@ -55,7 +54,9 @@ class LabelEncoder:
 
     @staticmethod
     def check_y(y):
-        y = np.atleast_1d(np.squeeze(np.asarray(y)))
+        y = np.atleast_1d(np.asarray(y))
+        if y.ndim == 2 and y.shape[1] == 1:
+            y = y.ravel()
         if y.ndim != 1:
             raise ValueError("y label should have shape like 1-D vector.")
         return y
@@ -72,6 +73,7 @@ class LabelEncoder:
         y = self.check_y(y)
         self.unique_labels = np.unique(y)
         self.label_to_index = {label: i for i, label in enumerate(self.unique_labels)}
+        return self
 
     def transform(self, y):
         """
@@ -90,7 +92,10 @@ class LabelEncoder:
         y = self.check_y(y)
         if self.unique_labels is None:
             raise ValueError("Label encoder has not been fit yet.")
-        return np.array([self.label_to_index[label] for label in y])
+        try:
+            return np.array([self.label_to_index[label] for label in y])
+        except KeyError as error:
+            raise ValueError(f"Unknown label: {error.args[0]}") from error
 
     def fit_transform(self, y):
         """Fit label encoder and return encoded labels.
@@ -131,19 +136,22 @@ class LabelEncoder:
 class TimeSeriesDifferencer:
 
     def __init__(self, interval=1):
-        if interval < 1:
+        if not isinstance(interval, (int, np.integer)) or interval < 1:
             raise ValueError("Interval for differencing must be at least 1.")
         self.original_data = None
         self.interval = interval
 
     def difference(self, X):
-        self.original_data = X.copy()
-        return np.array([X[i] - X[i - self.interval] for i in range(self.interval, len(X))])
+        self.original_data = np.array(X, copy=True)
+        return self.original_data[self.interval:] - self.original_data[:-self.interval]
 
     def inverse_difference(self, diff_data):
         if self.original_data is None:
             raise ValueError("Original data is required for inversion.")
-        return np.array([diff_data[i - self.interval] + self.original_data[i - self.interval] for i in range(self.interval, len(self.original_data))])
+        prefix = self.original_data[:-self.interval]
+        if np.shape(diff_data) != prefix.shape:
+            raise ValueError("Differences do not match the original data")
+        return prefix + diff_data
 
 
 class FeatureEngineering:
@@ -213,7 +221,7 @@ class Data:
     def check_y(y):
         if y is None:
             return y
-        y = np.atleast_1d(np.squeeze(np.asarray(y)))
+        y = np.atleast_1d(np.asarray(y))
         if y.ndim == 1:
             y = np.reshape(y, (-1, 1))
         return y
@@ -231,7 +239,9 @@ class Data:
 
     @staticmethod
     def encode_label(y):
-        y = np.atleast_1d(np.squeeze(np.asarray(y)))
+        y = np.atleast_1d(np.asarray(y))
+        if y.ndim == 2 and y.shape[1] == 1:
+            y = y.ravel()
         if y.ndim != 1:
             raise TypeError("Invalid y data type. It should be a vector / array-like with shape (n samples,)")
         scaler = LabelEncoder()
